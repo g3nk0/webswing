@@ -1,0 +1,16 @@
+name: Build 3DS
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webswing-3dsx
+          path: webswing.3dsx
