@@ -1,5 +1,4 @@
-// WebSwing 3DS v3 - ville 3D, lac, toiles en chaine, tenues, carte sur l'ecran du bas
-// Rendu 3D logiciel (aucun shader). Compile avec devkitARM + libctru.
+// WebSwing 3DS v4 - Menu Titre, Pause, Smartphone, Nage & Acrobaties Web-swinging
 #include <3ds.h>
 #include <stdio.h>
 #include <math.h>
@@ -10,8 +9,8 @@
 #define H 240
 #define NEAR 0.3f
 #define FOCAL 230.0f
-#define TANX 0.8696f   // demi-largeur / focale
-#define TANY 0.5217f   // demi-hauteur / focale
+#define TANX 0.8696f
+#define TANY 0.5217f
 #define INVLENX 0.7546f
 #define INVLENY 0.8866f
 #define PI 3.14159265f
@@ -28,6 +27,14 @@ static float zbuf[W * H];
 static u8 skyCol[H * 3];
 static float animT = 0;
 
+// États du jeu
+typedef enum { STATE_TITLE, STATE_PLAYING, STATE_PAUSED, STATE_WARDROBE } GameState;
+static GameState gameState = STATE_TITLE;
+static int titleSel = 0; // 0: Jouer, 1: Quitter
+static int pauseSel = 0; // 0: Reprendre, 1: Écran titre
+static int phoneOpen = 0; // 0: Fermé, 1: Ouvert
+static int phoneApp = 0;  // 0: Accueil, 1: Appareil photo
+
 static V3 v3(float x, float y, float z) { V3 r = {x, y, z}; return r; }
 static V3 add(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
 static V3 sub(V3 a, V3 b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
@@ -42,7 +49,6 @@ static V3 norm(V3 a) {
     return mul(a, 1.0f / l);
 }
 
-// Ciel degrade pre-calcule : une colonne copiee 400 fois par image
 static void buildSky(void) {
     for (int y = 0; y < H; y++) {
         float t = y / 135.0f;
@@ -62,7 +68,6 @@ static V3 toView(V3 p) {
     return v3(dot(d, camR), dot(d, camU), dot(d, camF));
 }
 
-// Boite englobante visible ? (sphere contre les plans du frustum)
 static int visible(float x0, float y0, float z0, float x1, float y1, float z1, float far) {
     float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f, hz = (z1 - z0) * 0.5f;
     float rad = sqrtf(hx * hx + hy * hy + hz * hz);
@@ -79,7 +84,7 @@ static int visible(float x0, float y0, float z0, float x1, float y1, float z1, f
     return 1;
 }
 
-// ---------- Rasterisation (par spans : aucun pixel gaspille hors triangle) ----------
+// ---------- Rasterisation ----------
 static void raster(float x0, float y0, float z0, float x1, float y1, float z1,
                    float x2, float y2, float z2, u8 r, u8 g, u8 b) {
     float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
@@ -134,7 +139,6 @@ static void raster(float x0, float y0, float z0, float x1, float y1, float z1,
     }
 }
 
-// polygone convexe (<=4 sommets) en espace camera : clipping near + brouillard
 static void drawPoly(const V3 *in, int n, u8 r, u8 g, u8 b) {
     V3 out[8];
     int m = 0;
@@ -170,8 +174,6 @@ static const int FACE[6][4] = {{2, 3, 7, 6}, {0, 1, 5, 4}, {1, 3, 7, 5},
                                {0, 2, 6, 4}, {4, 5, 7, 6}, {0, 1, 3, 2}};
 static const float SHADE[6] = {1.0f, 0.45f, 0.8f, 0.62f, 0.72f, 0.9f};
 
-// boite a 8 coins deja en espace camera (sommet i : bit0=x, bit1=y, bit2=z)
-// - rejet si tout est hors du frustum, - seules les faces tournees vers la camera sont dessinees
 static void boxView(const V3 *c, u8 r, u8 g, u8 b) {
     int bh = 1, br = 1, bl = 1, ba = 1, bb = 1;
     V3 ctr = v3(0, 0, 0);
@@ -207,7 +209,6 @@ static void flatQuad(float x0, float z0, float x1, float z1, float y, u8 r, u8 g
     drawPoly(q, 4, r, g, b);
 }
 
-// rectangle vertical sur une facade (alongX : mur parallele a l'axe X, sinon a l'axe Z)
 static void wquad(int alongX, float plane, float a0, float a1, float y0, float y1, u8 r, u8 g, u8 b) {
     V3 q[4];
     if (alongX) {
@@ -256,13 +257,13 @@ static void line3d(V3 a, V3 b, u8 r, u8 g, u8 bl) {
 #define SP 50.0f
 #define LIM 185.0f
 #define SIDEW 0.15f
-#define LK_X0 84.0f     // lac : coin sud-est de la ville
+#define LK_X0 84.0f
 #define LK_X1 166.0f
 #define LK_Z0 -166.0f
 #define LK_Z1 -84.0f
 #define LK_FLOOR -1.6f
 typedef struct { float x0, z0, x1, z1, h; u8 r, g, b, roof, win; } Building;
-typedef struct { float x, z; u8 type, v; } Prop;       // type 0 arbre, 1 lampadaire
+typedef struct { float x, z; u8 type, v; } Prop;
 typedef struct { float lane, t, spd; u8 axis, r, g, b; } Car;
 typedef struct { float x, z, w, h; } FarB;
 #define MAXB 64
@@ -273,7 +274,7 @@ static Building bld[MAXB];
 static Prop props[MAXP];
 static Car cars[NCAR];
 static FarB fars[NFAR];
-static u8 cellType[2 * GRID + 1][2 * GRID + 1];        // 0 immeuble, 1 parc, 2 place
+static u8 cellType[2 * GRID + 1][2 * GRID + 1];
 static int nbld = 0, nprops = 0;
 static int inLake(float x, float z) { return x > LK_X0 && x < LK_X1 && z > LK_Z0 && z < LK_Z1; }
 
@@ -329,7 +330,6 @@ static void buildCity(void) {
             addProp(cx - 16.2f, cz - 16.2f, 1);
         }
     }
-    // ponton en bois qui avance dans le lac
     addBld(LK_X0 - 8.0f, (LK_Z0 + LK_Z1) * 0.5f - 1.5f, LK_X0 + 28.0f, (LK_Z0 + LK_Z1) * 0.5f + 1.5f, 0.3f, 150, 110, 70, 255, 0);
     static const u8 cc[6][3] = {{200, 40, 40}, {40, 90, 200}, {230, 200, 50}, {235, 235, 235}, {40, 40, 45}, {50, 150, 90}};
     for (int k = 0; k < NCAR; k++) {
@@ -337,7 +337,7 @@ static void buildCity(void) {
         c->axis = (u8)(k & 1);
         int ri;
         do { ri = (int)(rnd() % (2 * GRID + 2)) - GRID - 1; }
-        while ((c->axis == 1 && ri == 2) || (c->axis == 0 && ri == -3));   // pas de voiture dans le lac
+        while ((c->axis == 1 && ri == 2) || (c->axis == 0 && ri == -3));
         float dir = (rnd() & 2) ? 1.0f : -1.0f;
         c->lane = ri * SP + 25.0f + dir * 4.0f;
         c->spd = dir * (10.0f + (rnd() % 10));
@@ -361,10 +361,9 @@ static void updateCars(float dt) {
         if (c->t < -175) c->t = 175;
     }
 }
-// ---------- Dessin de la ville ----------
+
 static void facade(const Building *b, int idx, int alongX, float plane, float sgn, float a0, float a1) {
     float p = plane + sgn * 0.06f;
-    // vitrine + enseigne au rez-de-chaussee
     wquad(alongX, p, a0 + 1.5f, a1 - 1.5f, 0.3f, 3.6f, 55, 85, 115);
     wquad(alongX, p, a0 + 1.0f, a1 - 1.0f, 3.6f, 4.6f,
           (u8)(120 + (idx * 53) % 120), (u8)(80 + (idx * 97) % 120), (u8)(80 + (idx * 29) % 120));
@@ -396,7 +395,6 @@ static void drawBuilding(const Building *b, int idx) {
     if (d2 > 150.0f * 150.0f) return;
     float h = b->h;
     u8 pr = (u8)(b->r * 0.7f), pg = (u8)(b->g * 0.7f), pb = (u8)(b->b * 0.7f);
-    // rebord du toit
     box(b->x0, h, b->z0, b->x1, h + 0.8f, b->z0 + 0.7f, pr, pg, pb);
     box(b->x0, h, b->z1 - 0.7f, b->x1, h + 0.8f, b->z1, pr, pg, pb);
     box(b->x0, h, b->z0, b->x0 + 0.7f, h + 0.8f, b->z1, pr, pg, pb);
@@ -468,12 +466,10 @@ static void drawDashes(void) {
 
 static void drawLake(void) {
     if (!visible(LK_X0 - 4, -1, LK_Z0 - 4, LK_X1 + 4, 1, LK_Z1 + 4, 340)) return;
-    // plage tout autour
     flatQuad(LK_X0 - 3, LK_Z0 - 3, LK_X1 + 3, LK_Z0, 0.04f, 215, 195, 140);
     flatQuad(LK_X0 - 3, LK_Z1, LK_X1 + 3, LK_Z1 + 3, 0.04f, 215, 195, 140);
     flatQuad(LK_X0 - 3, LK_Z0, LK_X0, LK_Z1, 0.04f, 215, 195, 140);
     flatQuad(LK_X1, LK_Z0, LK_X1 + 3, LK_Z1, 0.04f, 215, 195, 140);
-    // eau en 16 dalles (le brouillard se calcule par polygone)
     float sx = (LK_X1 - LK_X0) / 4.0f, sz = (LK_Z1 - LK_Z0) / 4.0f;
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) {
@@ -482,7 +478,6 @@ static void drawLake(void) {
             int alt = (i + j) & 1;
             flatQuad(x0, z0, x0 + sx, z0 + sz, 0.12f, alt ? 50 : 44, alt ? 122 : 114, alt ? 196 : 188);
         }
-    // reflets qui bougent
     float dx = camPos.x - (LK_X0 + LK_X1) * 0.5f, dz = camPos.z - (LK_Z0 + LK_Z1) * 0.5f;
     if (dx * dx + dz * dz < 130.0f * 130.0f) {
         for (int k = 0; k < 22; k++) {
@@ -495,14 +490,12 @@ static void drawLake(void) {
 }
 
 static void drawWorld(void) {
-    // route (tuiles de 50 pour que le brouillard reste correct)
     for (int i = -GRID - 2; i <= GRID + 2; i++)
         for (int j = -GRID - 2; j <= GRID + 2; j++) {
             float x0 = i * SP - 25.0f, z0 = j * SP - 25.0f;
             if (!visible(x0, 0, z0, x0 + SP, 0.1f, z0 + SP, 340)) continue;
             flatQuad(x0, z0, x0 + SP, z0 + SP, 0.0f, 58, 58, 64);
         }
-    // trottoirs / parcs / place
     for (int i = -GRID; i <= GRID; i++)
         for (int j = -GRID; j <= GRID; j++) {
             float cx = i * SP, cz = j * SP;
@@ -516,7 +509,6 @@ static void drawWorld(void) {
     drawDashes();
     drawLake();
     for (int i = 0; i < nbld; i++) drawBuilding(&bld[i], i);
-    // eau de la fontaine
     flatQuad(-3.7f, -3.7f, 3.7f, 3.7f, 1.12f, 70, 140, 210);
     for (int i = 0; i < nprops; i++) drawProp(&props[i]);
     for (int i = 0; i < NCAR; i++) drawCar(&cars[i]);
@@ -526,14 +518,19 @@ static void drawWorld(void) {
         box(f->x - f->w * 0.5f, 0, f->z - f->w * 0.5f, f->x + f->w * 0.5f, f->h, f->z + f->w * 0.5f, 100, 110, 140);
     }
 }
+
 // ---------- Joueur : physique ----------
 static V3 pos, vel, prevPos, anchor, handPos, camSmooth, bF, bR;
 static int onGround = 1, wasGround = 1, swinging = 0, inWater = 0;
 static float ropeLen = 0, yaw = 0, bodyYaw = 0, walkPh = 0, landT = 0, impact = 0;
-static float chainCD = 0, swingT = 0;     // toiles en chaine : pause entre deux toiles / duree du swing
+static float chainCD = 0, swingT = 0;
 static V3 chainDir;
 static int swingChain = 0;
 static float camDist = 12.0f, camElev = 3.5f;
+
+// Variables pour les figures aériennes (Backflip)
+static float flipTimer = 0;
+static int isDoingFlip = 0;
 
 static float wrapPi(float a) {
     while (a > PI) a -= 2 * PI;
@@ -558,7 +555,6 @@ static float groundAt(float x, float z, float y) {
     return g;
 }
 
-// ou accrocher la toile : le bord de toit d'un immeuble devant le joueur, sinon un point dans le ciel
 static V3 pickAnchor(V3 hand, V3 d) {
     float best = 1e9f;
     V3 res = add(hand, add(mul(d, 9.0f), v3(0, 15.0f, 0)));
@@ -589,6 +585,7 @@ static void collide(void) {
                 pos.y = b->h;
                 if (vel.y < 0) { impact = vel.y; vel.y = 0; }
                 onGround = 1;
+                isDoingFlip = 0; // Fin des figures au contact du sol
             } else {
                 float pl = pos.x + r - b->x0, pr = b->x1 - (pos.x - r);
                 float pf = pos.z + r - b->z0, pb = b->z1 - (pos.z - r);
@@ -605,8 +602,10 @@ static void collide(void) {
         pos.y = fl;
         if (vel.y < 0) { impact = vel.y; vel.y = 0; }
         onGround = 1;
+        isDoingFlip = 0;
     } else if (!onGround && pos.y - fl < 0.2f && vel.y <= 0 && !swinging) {
-        pos.y = fl; vel.y = 0; onGround = 1;   // descend le trottoir sans "tomber"
+        pos.y = fl; vel.y = 0; onGround = 1;
+        isDoingFlip = 0;
     }
     if (pos.x > LIM) pos.x = LIM;
     if (pos.x < -LIM) pos.x = -LIM;
@@ -614,7 +613,6 @@ static void collide(void) {
     if (pos.z < -LIM) pos.z = -LIM;
 }
 
-// toile dans le ciel (mode chaine) : assez haute pour passer au-dessus des toits devant
 static float roofAhead(V3 hand, V3 d) {
     float m = 0;
     for (int i = 0; i < nbld; i++) {
@@ -634,11 +632,10 @@ static V3 aimDir(V3 dir, float mag, V3 fallback) {
     return fallback;
 }
 
-// lance une toile : chain = 1 -> point dans le ciel (Y), chain = 0 -> bord de toit (R)
 static void fireWeb(V3 d, int chain) {
     V3 hand = add(pos, v3(0, 1.7f, 0));
     if (onGround) { vel.y = 9.0f; onGround = 0; }
-    else if (chain && pos.y < 4.0f && vel.y < 9.0f) vel.y = 9.0f;     // evite de racler le sol
+    else if (chain && pos.y < 4.0f && vel.y < 9.0f) vel.y = 9.0f;
     if (chain) {
         float dv = fmaxf(16.0f, fminf(50.0f, roofAhead(hand, d) - hand.y + 6.0f));
         anchor = add(hand, add(mul(d, 10.0f), v3(0, dv, 0)));
@@ -653,10 +650,15 @@ static void fireWeb(V3 d, int chain) {
     swingChain = chain;
     chainDir = d;
     chainCD = 0;
+    
+    // Déclenchement d'un style/backflip stylé lors du saut avec Y (Spider-Man style)
+    if (chain) {
+        isDoingFlip = 1;
+        flipTimer = 0;
+    }
 }
 
 static void update(float dt, u32 down, u32 held) {
-    // camera : croix + C-stick (New 3DS) + L pour recentrer
     int camInput = 0;
     if (held & KEY_DRIGHT) { yaw += 2.2f * dt; camInput = 1; }
     if (held & KEY_DLEFT) { yaw -= 2.2f * dt; camInput = 1; }
@@ -684,9 +686,9 @@ static void update(float dt, u32 down, u32 held) {
     inWater = inLake(pos.x, pos.z) && pos.y < 0.9f && !swinging && groundAt(pos.x, pos.z, pos.y) < 0.2f;
 
     if (down & KEY_A) {
-        if (onGround) { vel.y = 15.0f; onGround = 0; }
+        if (onGround) { vel.y = 15.0f; onGround = 0; isDoingFlip = 1; flipTimer = 0; }
         else if (swinging) { swinging = 0; vel.y += 9.0f; noBoost = 1; }
-        else if (inWater) { vel.y = 13.0f; }                  // saute hors de l'eau
+        else if (inWater) { vel.y = 13.0f; }
         chainCD = 0;
     }
     if (down & (KEY_R | KEY_Y)) fireWeb(aimDir(dir, mag, fwd), (down & KEY_Y) != 0);
@@ -694,7 +696,6 @@ static void update(float dt, u32 down, u32 held) {
     if (!(held & (KEY_R | KEY_Y))) { swinging = 0; chainCD = 0; }
     if (swinging) swingT += dt;
 
-    // chaine : on lache au bout de l'elan vers l'avant, puis on retisse une toile
     if (swinging && chain) {
         V3 hand = add(pos, v3(0, 1.7f, 0));
         float fd = (hand.x - anchor.x) * chainDir.x + (hand.z - anchor.z) * chainDir.z;
@@ -711,9 +712,9 @@ static void update(float dt, u32 down, u32 held) {
         }
     }
     if (swinging && chain && !camInput) yaw += wrapPi(bodyYaw - yaw) * fminf(1.0f, 1.2f * dt);
-    if (wasSwing && !swinging && !noBoost && vel.y > 0) vel.y += 3.5f;   // petit elan en lachant
+    if (wasSwing && !swinging && !noBoost && vel.y > 0) vel.y += 3.5f;
 
-    if (inWater) {                                             // nage : ressort vers la surface
+    if (inWater) {
         float a = 20.0f * dt;
         vel.x += fmaxf(-a, fminf(a, dir.x * 7.0f - vel.x));
         vel.z += fmaxf(-a, fminf(a, dir.z * 7.0f - vel.z));
@@ -749,9 +750,12 @@ static void update(float dt, u32 down, u32 held) {
     impact = 0;
     collide();
 
-    // etat d'animation
     float hsp = sqrtf(vel.x * vel.x + vel.z * vel.z);
     animT += dt;
+    if (isDoingFlip) {
+        flipTimer += dt * 5.0f;
+        if (flipTimer > 2 * PI) isDoingFlip = 0;
+    }
     if (onGround && !swinging) walkPh += hsp * 1.5f * dt;
     landT -= 4.0f * dt;
     if (landT < 0) landT = 0;
@@ -788,7 +792,6 @@ static const Outfit *ot = &OUTFITS[0];
 #define C_EYE  ot->eye[0], ot->eye[1], ot->eye[2]
 
 // ---------- Joueur : squelette anime ----------
-// boite orientee : part de o, va dans la direction d (unitaire) sur len, demi-section w
 static void limb(V3 o, V3 d, float len, float w, u8 r, u8 g, u8 b) {
     V3 c1 = cross(d, bF), c2 = cross(d, bR);
     V3 u = dot(c1, c1) > dot(c2, c2) ? norm(c1) : norm(c2);
@@ -804,7 +807,6 @@ static void limb(V3 o, V3 d, float len, float w, u8 r, u8 g, u8 b) {
     boxView(c, r, g, b);
 }
 
-// angle a : 0 = vers le bas, positif = vers l'avant, > PI/2 = vers le haut
 static V3 dirA(float a, float side) {
     return norm(v3(bF.x * sinf(a) + bR.x * side, -cosf(a), bF.z * sinf(a) + bR.z * side));
 }
@@ -836,11 +838,12 @@ static void drawPlayer(void) {
     int mode = (swinging || chainCD > 0) ? 3 : (inWater ? 4 : (onGround ? 0 : (vel.y > 0.5f ? 1 : 2)));
     float amp = fminf(1.0f, hsp / 9.0f);
     float lean = 0.05f + amp * 0.28f;
-    float aL = 0, aR = 0, kL = 0, kR = 0, sL = 0.04f, sR = 0.04f;     // jambes : angle, genou, ecart
-    float uL = 0, uR = 0, eL = 0.25f, eR = 0.25f, pL = 0.12f, pR = 0.12f; // bras : angle, coude, ecart
+    float aL = 0, aR = 0, kL = 0, kR = 0, sL = 0.04f, sR = 0.04f;
+    float uL = 0, uR = 0, eL = 0.25f, eR = 0.25f, pL = 0.12f, pR = 0.12f;
     float hipH = 1.0f;
 
-    if (mode == 0) {                       // marche / course / reception
+    // Modification pour l'animation de nage plus fluide et réaliste (style crawl)
+    if (mode == 0) {
         float pl = walkPh, pr = walkPh + PI, lt = landT;
         aL = amp * 0.85f * sinf(pl); aR = amp * 0.85f * sinf(pr);
         kL = amp * 0.95f * fmaxf(0, cosf(pl)); kR = amp * 0.95f * fmaxf(0, cosf(pr));
@@ -850,28 +853,45 @@ static void drawPlayer(void) {
         lean += 0.45f * lt; uL += 0.6f * lt; uR += 0.6f * lt;
         float fl = 0.5f * cosf(aL) + 0.5f * cosf(aL - kL), fr = 0.5f * cosf(aR) + 0.5f * cosf(aR - kR);
         hipH = fmaxf(fl, fr) + 0.15f + sinf(animT * 2.2f) * 0.012f * (1.0f - amp);
-    } else if (mode == 1) {                // montee du saut
-        aL = 0.9f; kL = 1.3f; aR = -0.3f; kR = 1.0f; sL = sR = 0.1f;
-        uR = 2.5f; eR = 0.2f; uL = 0.9f; eL = 0.4f; pL = 0.6f; pR = 0.2f;
-        lean = 0.15f; hipH = 1.1f;
-    } else if (mode == 2) {                // chute
+    } else if (mode == 1) {
+        if (isDoingFlip) {
+            // Animation stylée du backflip / acrobatie aérienne
+            float fAng = flipTimer;
+            aL = sinf(fAng) * 1.5f; aR = cosf(fAng) * 1.5f;
+            kL = 1.2f; kR = 1.2f;
+            uL = uR = fAng; eL = eR = 0.5f;
+            lean = fAng * 0.5f;
+        } else {
+            aL = 0.9f; kL = 1.3f; aR = -0.3f; kR = 1.0f; sL = sR = 0.1f;
+            uR = 2.5f; eR = 0.2f; uL = 0.9f; eL = 0.4f; pL = 0.6f; pR = 0.2f;
+            lean = 0.15f; hipH = 1.1f;
+        }
+    } else if (mode == 2) {
         float w = sinf(animT * 9.0f) * 0.12f;
         aL = 0.25f + w; aR = -0.1f - w; kL = kR = 0.5f; sL = sR = 0.25f;
         uL = uR = 2.3f + w; eL = eR = 0.3f; pL = pR = 0.7f;
         lean = 0.12f; hipH = 1.1f;
-    } else if (mode == 4) {                // nage : corps a plat, crawl
-        float p = animT * (3.0f + hsp * 0.6f), k = animT * 9.0f;
-        aL = -1.45f + sinf(k) * 0.25f; aR = -1.45f - sinf(k) * 0.25f;
-        kL = 0.15f + 0.3f * fmaxf(0, sinf(k)); kR = 0.15f + 0.3f * fmaxf(0, -sinf(k));
-        sL = sR = 0.05f;
-        uL = 1.3f + sinf(p) * 1.2f; uR = 1.3f + sinf(p + PI) * 1.2f;
-        eL = eR = 0.3f; pL = pR = 0.15f;
-        lean = 1.38f; hipH = 1.4f;
-    } else {                               // swing : jambes en arriere, bras droit sur la toile
-        aL = -0.7f; kL = 1.0f; aR = 0.2f + sinf(animT * 6.0f) * 0.15f; kR = 0.9f;
-        sL = sR = 0.1f;
-        uL = -0.9f; eL = 0.5f; pL = 0.4f;
-        lean = 0.5f + fminf(0.3f, hsp * 0.01f); hipH = 1.1f;
+    } else if (mode == 4) {
+        // NAGE AMÉLIORÉE (Crawl dynamique avec battements de jambes et mouvements alternés amples)
+        float stroke = animT * 6.5f;
+        float kick = animT * 14.0f;
+        aL = -1.2f + sinf(kick) * 0.6f; 
+        aR = -1.2f - sinf(kick) * 0.6f;
+        kL = 0.3f + fabsf(sinf(kick)) * 0.4f; 
+        kR = 0.3f + fabsf(cosf(kick)) * 0.4f;
+        sL = sR = 0.08f;
+        uL = 1.6f + sinf(stroke) * 1.5f; 
+        uR = 1.6f + sinf(stroke + PI) * 1.5f;
+        eL = eR = 0.4f + fabsf(sinf(stroke)) * 0.3f; 
+        pL = pR = 0.2f;
+        lean = 1.42f; 
+        hipH = 0.95f + sinf(stroke * 2.0f) * 0.08f;
+    } else {
+        // SWING STYLÉ faïçon Spider-Man (Postures dynamiques en l'air)
+        aL = -0.9f; kL = 1.4f; aR = 0.4f; kR = 0.5f;
+        sL = sR = 0.15f;
+        uL = -1.2f; eL = 0.8f; pL = 0.5f;
+        lean = 0.8f + fminf(0.4f, hsp * 0.01f); hipH = 1.0f;
     }
 
     V3 HP = v3(pos.x, pos.y + hipH, pos.z);
@@ -879,15 +899,15 @@ static void drawPlayer(void) {
 
     drawLeg(HP, -1.0f, aL, kL, sL);
     drawLeg(HP, 1.0f, aR, kR, sR);
-    limb(HP, tD, 0.18f, 0.27f, C_LEGS);                                  // bassin
-    limb(add(HP, mul(tD, 0.15f)), tD, 0.12f, 0.285f, C_ACC);          // ceinture
-    limb(add(HP, mul(tD, 0.18f)), tD, 0.77f, 0.26f, C_SUIT);           // torse
-    limb(add(add(add(HP, mul(tD, 0.78f)), mul(bR, -0.42f)), v3(0, 0, 0)), bR, 0.84f, 0.15f, C_SUIT);   // epaules
-    limb(add(add(HP, mul(tD, 0.45f)), mul(bF, 0.22f)), tD, 0.32f, 0.1f, C_ACC);                       // embleme
+    limb(HP, tD, 0.18f, 0.27f, C_LEGS);
+    limb(add(HP, mul(tD, 0.15f)), tD, 0.12f, 0.285f, C_ACC);
+    limb(add(HP, mul(tD, 0.18f)), tD, 0.77f, 0.26f, C_SUIT);
+    limb(add(add(add(HP, mul(tD, 0.78f)), mul(bR, -0.42f)), v3(0, 0, 0)), bR, 0.84f, 0.15f, C_SUIT);
+    limb(add(add(HP, mul(tD, 0.45f)), mul(bF, 0.22f)), tD, 0.32f, 0.1f, C_ACC);
     V3 hd = add(HP, mul(tD, 0.95f));
-    limb(hd, tD, 0.55f, 0.25f, C_HEAD);                                  // tete
+    limb(hd, tD, 0.55f, 0.25f, C_HEAD);
     V3 eye = add(add(hd, mul(tD, 0.3f)), mul(bF, 0.22f));
-    limb(add(eye, mul(bR, -0.11f)), tD, 0.13f, 0.06f, C_EYE);       // yeux
+    limb(add(eye, mul(bR, -0.11f)), tD, 0.13f, 0.06f, C_EYE);
     limb(add(eye, mul(bR, 0.11f)), tD, 0.13f, 0.06f, C_EYE);
 
     V3 shL = add(add(HP, mul(tD, 0.82f)), mul(bR, -0.46f));
@@ -901,12 +921,11 @@ static void drawPlayer(void) {
     }
 }
 
-// ronds dans l'eau autour du nageur
 static void drawRipples(void) {
-    for (int k = 0; k < 2; k++) {
-        float ph = fmodf(animT * 0.9f + k * 0.5f, 1.0f);
-        float r = 0.8f + ph * 2.6f, t = 0.14f, a = 1.0f - ph;
-        u8 cr = (u8)(60 + 150 * a), cg = (u8)(130 + 100 * a), cb = (u8)(200 + 50 * a);
+    for (int k = 0; k < 3; k++) {
+        float ph = fmodf(animT * 1.2f + k * 0.35f, 1.0f);
+        float r = 0.5f + ph * 3.0f, t = 0.12f, a = 1.0f - ph;
+        u8 cr = (u8)(70 + 140 * a), cg = (u8)(150 + 90 * a), cb = (u8)(210 + 40 * a);
         float x = pos.x, z = pos.z, y = 0.14f;
         flatQuad(x - r, z - r, x + r, z - r + t, y, cr, cg, cb);
         flatQuad(x - r, z + r - t, x + r, z + r, y, cr, cg, cb);
@@ -945,7 +964,7 @@ static void render(float dt) {
     camSmooth = add(camSmooth, mul(sub(add(pos, v3(0, 1.7f, 0)), camSmooth), 1.0f - expf(-14.0f * dt)));
     float hsp = sqrtf(vel.x * vel.x + vel.z * vel.z);
     float want = 11.0f + hsp * 0.1f, d = want;
-    for (;;) {                              // la camera ne traverse pas les immeubles
+    for (;;) {
         placeCam(fwd, d);
         if (!camInside()) break;
         d -= 1.2f;
@@ -967,13 +986,12 @@ static void render(float dt) {
     }
 }
 
-// ---------- Ecran du bas : police, carte, menu ----------
+// ---------- Écran du bas : UI, Smartphone, Menus ----------
 #define BW 320
 #define BH 240
-static u8 botBuf[BW * BH * 3];   // image composee en RAM puis copiee d'un coup sur l'ecran
-static u8 uiBg[BW * BH * 3];     // fond statique (carte + cadres), refait quand on change de tenue
+static u8 botBuf[BW * BH * 3];
+static u8 uiBg[BW * BH * 3];
 
-// police 5x7 : 7 lignes de 5 bits (bit de poids fort = pixel de gauche)
 static const u8 FONT[43][7] = {
     {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E},
     {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},
@@ -1006,7 +1024,6 @@ static const u8 *glyph(char ch) {
     return i < 0 ? NULL : FONT[i];
 }
 
-// dessin generique sur un tampon colonne par colonne (haut : w = 400, bas : w = 320, hauteur 240)
 static void pxOn(u8 *buf, int w, int x, int y, u8 r, u8 g, u8 b) {
     if (x < 0 || y < 0 || x >= w || y >= H) return;
     u8 *p = buf + (x * H + (H - 1 - y)) * 3;
@@ -1064,7 +1081,6 @@ static void triOn(u8 *buf, int w, float ax, float ay, float bx, float by, float 
         }
 }
 
-// ---- carte ----
 #define MAPX 10
 #define MAPY 24
 #define MAPS 208
@@ -1076,21 +1092,17 @@ static void uiBuildBg(void) {
     u8 *B = uiBg;
     const u8 *ac = ot->acc;
     for (int y = 0; y < BH; y++) rectOn(B, BW, 0, y, BW, 1, (u8)(10 + y / 18), (u8)(14 + y / 14), (u8)(28 + y / 9));
-    // en-tete
     rectOn(B, BW, 0, 0, BW, 18, 8, 10, 22);
     rectOn(B, BW, 0, 18, BW, 2, ac[0], ac[1], ac[2]);
     textOn(B, BW, 10, 2, "NEO CITY", 2, 255, 255, 255);
-    // cadre de la carte
     rectOn(B, BW, MAPX - 3, MAPY - 3, MAPS + 6, MAPS + 6, ac[0], ac[1], ac[2]);
     rectOn(B, BW, MAPX - 1, MAPY - 1, MAPS + 2, MAPS + 2, 8, 10, 22);
     rectOn(B, BW, MAPX, MAPY, MAPS, MAPS, 46, 50, 62);
-    // axes des routes
     for (int r = -4; r <= 3; r++) {
         float c = r * SP + 25.0f;
         rectOn(B, BW, (int)w2mx(c), MAPY, 1, MAPS, 70, 76, 92);
         rectOn(B, BW, MAPX, (int)w2my(c), MAPS, 1, 70, 76, 92);
     }
-    // blocs : trottoirs, parcs, place
     int bw = (int)(34.0f * MSC + 0.5f);
     for (int i = -GRID; i <= GRID; i++)
         for (int j = -GRID; j <= GRID; j++) {
@@ -1101,14 +1113,12 @@ static void uiBuildBg(void) {
             else if (t == 2) rectOn(B, BW, x0, y0, bw, bw, 196, 186, 160);
             else rectOn(B, BW, x0, y0, bw, bw, 118, 122, 134);
         }
-    // lac
     int lx0 = (int)w2mx(LK_X0 - 3.0f), ly0 = (int)w2my(LK_Z1 + 3.0f);
     rectOn(B, BW, lx0, ly0, (int)((LK_X1 - LK_X0 + 6.0f) * MSC), (int)((LK_Z1 - LK_Z0 + 6.0f) * MSC), 215, 195, 140);
     int wx0 = (int)w2mx(LK_X0), wy0 = (int)w2my(LK_Z1), ww = (int)((LK_X1 - LK_X0) * MSC), wh = (int)((LK_Z1 - LK_Z0) * MSC);
     rectOn(B, BW, wx0, wy0, ww, wh, 45, 115, 190);
     for (int k = 0; k < 7; k++)
         rectOn(B, BW, wx0 + 4 + (k * 13) % (ww - 14), wy0 + 5 + k * 6, 9, 1, 120, 175, 225);
-    // immeubles, fontaine, ponton
     for (int i = 0; i < nbld; i++) {
         const Building *b = &bld[i];
         int x0 = (int)w2mx(b->x0), y0 = (int)w2my(b->z1);
@@ -1120,7 +1130,6 @@ static void uiBuildBg(void) {
     textOn(B, BW, (int)w2mx((LK_X0 + LK_X1) * 0.5f) - 8, (int)w2my((LK_Z0 + LK_Z1) * 0.5f) - 3, "LAC", 1, 255, 255, 255);
     rectOn(B, BW, MAPX + 2, MAPY + 2, 11, 11, 8, 10, 22);
     textOn(B, BW, MAPX + 5, MAPY + 4, "N", 1, 255, 255, 255);
-    // cartes d'infos
     static const char *lab[4] = {"ALTITUDE", "VITESSE", "ETAT", "TENUE"};
     for (int i = 0; i < 4; i++) {
         int y = 24 + i * 54;
@@ -1131,32 +1140,65 @@ static void uiBuildBg(void) {
     }
 }
 
+// Fonction pour dessiner le petit smartphone sur le côté (activé par la touche X)
+static void drawPhoneOverlay(void) {
+    // Coordonnées du smartphone sur l'écran du bas
+    int px = 200, py = 40, pw = 110, ph = 180;
+    // Contour du téléphone
+    rectOn(botBuf, BW, px - 3, py - 3, pw + 6, ph + 6, 40, 40, 45);
+    rectOn(botBuf, BW, px, py, pw, ph, 15, 15, 20);
+    
+    // En-tête du téléphone
+    rectOn(botBuf, BW, px, py, pw, 18, 30, 30, 35);
+    textOn(botBuf, BW, px + 8, py + 5, "SMARTPHONE", 1, 0, 230, 255);
+    
+    if (phoneApp == 0) {
+        // Menu d'accueil des applications du téléphone
+        textOn(botBuf, BW, px + 10, py + 25, "APPLICATIONS", 1, 200, 200, 200);
+        
+        // Icône Appareil Photo
+        rectOn(botBuf, BW, px + 15, py + 45, 38, 38, 60, 120, 220);
+        textOn(botBuf, BW, px + 19, py + 60, "FOTO", 1, 255, 255, 255);
+        
+        // Icône Galerie / Infos
+        rectOn(botBuf, BW, px + 57, py + 45, 38, 38, 220, 120, 60);
+        textOn(botBuf, BW, px + 63, py + 60, "INFO", 1, 255, 255, 255);
+        
+        textOn(botBuf, BW, px + 8, py + 150, "TACTILE: OUVRIR", 1, 140, 140, 140);
+    } else if (phoneApp == 1) {
+        // Application Appareil Photo active
+        rectOn(botBuf, BW, px + 10, py + 25, pw - 20, 100, 80, 180, 240);
+        textOn(botBuf, BW, px + 18, py + 65, "[ VUE PHOTO ]", 1, 255, 255, 255);
+        textOn(botBuf, BW, px + 15, py + 140, "< RETOUR", 1, 255, 255, 255);
+    }
+}
+
 static void uiMap(int fps) {
     memcpy(botBuf, uiBg, sizeof(botBuf));
     u8 *B = botBuf;
     const u8 *ac = ot->acc;
     float hsp = sqrtf(vel.x * vel.x + vel.z * vel.z);
-    for (int k = 0; k < NCAR; k++) {                              // voitures
+    for (int k = 0; k < NCAR; k++) {
         const Car *c = &cars[k];
         float x = c->axis == 0 ? c->t : c->lane, z = c->axis == 0 ? c->lane : c->t;
         rectOn(B, BW, (int)w2mx(x) - 1, (int)w2my(z) - 1, 2, 2, c->r, c->g, c->b);
     }
     int px = (int)w2mx(pos.x), py = (int)w2my(pos.z);
-    if (swinging) {                                               // toile
+    if (swinging) {
         int ax = (int)w2mx(anchor.x), ay = (int)w2my(anchor.z);
         lineOn(B, BW, px, py, ax, ay, 200, 220, 255);
         rectOn(B, BW, ax - 1, ay - 1, 3, 3, 255, 255, 255);
     }
-    for (int s = -1; s <= 1; s += 2) {                            // cone de la camera
+    for (int s = -1; s <= 1; s += 2) {
         float a = yaw + s * 0.6f;
         lineOn(B, BW, px, py, px + (int)(sinf(a) * 24.0f), py - (int)(cosf(a) * 24.0f), 120, 150, 205);
     }
-    float rr = 7.0f + sinf(animT * 4.0f) * 1.5f;                  // anneau qui pulse
+    float rr = 7.0f + sinf(animT * 4.0f) * 1.5f;
     for (int k = 0; k < 24; k++) {
         float a = k * (2.0f * PI / 24.0f);
         pxOn(B, BW, px + (int)(cosf(a) * rr), py + (int)(sinf(a) * rr), ac[0], ac[1], ac[2]);
     }
-    float dx = sinf(bodyYaw), dy = -cosf(bodyYaw), qx = -dy, qy = dx;   // fleche du joueur
+    float dx = sinf(bodyYaw), dy = -cosf(bodyYaw), qx = -dy, qy = dx;
     triOn(B, BW, px + dx * 8, py + dy * 8, px - dx * 5 + qx * 5, py - dy * 5 + qy * 5, px - dx * 5 - qx * 5, py - dy * 5 - qy * 5, ac[0], ac[1], ac[2]);
     triOn(B, BW, px + dx * 6, py + dy * 6, px - dx * 3.5f + qx * 3.5f, py - dy * 3.5f + qy * 3.5f, px - dx * 3.5f - qx * 3.5f, py - dy * 3.5f - qy * 3.5f, 255, 255, 255);
 
@@ -1177,9 +1219,75 @@ static void uiMap(int fps) {
     textOn(B, BW, 237, 186 + 17, ot->name, 1, 255, 255, 255);
     const u8 *sw[5] = {ot->suit, ot->legs, ot->acc, ot->boot, ot->head};
     for (int k = 0; k < 5; k++) rectOn(B, BW, 237 + k * 14, 186 + 30, 12, 9, sw[k][0], sw[k][1], sw[k][2]);
+
+    // Affichage du téléphone s'il est ouvert par la touche X
+    if (phoneOpen) {
+        drawPhoneOverlay();
+    }
 }
 
-// ---- menu des tenues ----
+// ---------- Écran Titre (Menu Principal) ----------
+static void renderTitleScreen(void) {
+    u8 col[H * 3];
+    for (int y = 0; y < H; y++) {
+        float t = y / (float)H;
+        u8 *p = col + (H - 1 - y) * 3;
+        p[0] = (u8)(20 + 40 * t); p[1] = (u8)(30 + 50 * t); p[2] = (u8)(60 + 100 * t);
+    }
+    for (int x = 0; x < W; x++) memcpy(fb + x * H * 3, col, H * 3);
+    memset(zbuf, 0, sizeof(zbuf));
+
+    // Personnage en pose stylée sur le côté pour le menu titre
+    pos = v3(0, 0.12f, 0); vel = v3(0, 0, 0);
+    bodyYaw = animT * 0.8f;
+    camPos = v3(0, 1.8f, -5.0f);
+    camF = norm(sub(v3(0, 1.4f, 0), camPos));
+    camR = norm(cross(v3(0, 1, 0), camF));
+    camU = cross(camF, camR);
+
+    box(-1.2f, 0, -1.2f, 1.2f, 0.12f, 1.2f, 245, 205, 40);
+    drawPlayer();
+
+    // Titre stylisé du jeu en haut de l'écran supérieur
+    const char *title = "WEB-SWING 3DS";
+    textOn(fb, W, (W - textW(title, 3)) / 2 + 3, 22, title, 3, 10, 15, 30);
+    textOn(fb, W, (W - textW(title, 3)) / 2, 20, title, 3, 0, 230, 255);
+}
+
+static void uiTitleScreen(void) {
+    for (int y = 0; y < BH; y++) rectOn(botBuf, BW, 0, y, BW, 1, 15, 20, 35);
+    textOn(botBuf, BW, (BW - textW("MENU PRINCIPAL", 2)) / 2, 30, "MENU PRINCIPAL", 2, 0, 230, 255);
+
+    const char *opts[2] = {"JOUER", "QUITTER"};
+    for (int i = 0; i < 2; i++) {
+        int sel = (titleSel == i);
+        int y = 90 + i * 50;
+        if (sel) rectOn(botBuf, BW, 60, y - 5, 200, 38, 0, 150, 220);
+        rectOn(botBuf, BW, 62, y - 3, 196, 34, sel ? 25 : 30, sel ? 45 : 40, sel ? 75 : 65);
+        textOn(botBuf, BW, (BW - textW(opts[i], 2)) / 2, y + 5, opts[i], 2, sel ? 255 : 180, sel ? 255 : 190, sel ? 255 : 220);
+    }
+    const char *hint = "HAUT/BAS: CHOIX   A: VALIDER";
+    textOn(botBuf, BW, (BW - textW(hint, 1)) / 2, 210, hint, 1, 140, 150, 180);
+}
+
+// ---------- Menu Pause (Touche START) ----------
+static void uiPauseMenu(void) {
+    for (int y = 0; y < BH; y++) rectOn(botBuf, BW, 0, y, BW, 1, 10, 12, 20);
+    rectOn(botBuf, BW, 40, 30, 240, 180, 20, 25, 40);
+    rectOn(botBuf, BW, 40, 30, 240, 30, 0, 180, 220);
+    textOn(botBuf, BW, (BW - textW("PAUSE", 2)) / 2, 38, "PAUSE", 2, 255, 255, 255);
+
+    const char *opts[2] = {"REPRENDRE", "ECRAN TITRE"};
+    for (int i = 0; i < 2; i++) {
+        int sel = (pauseSel == i);
+        int y = 90 + i * 50;
+        if (sel) rectOn(botBuf, BW, 65, y - 2, 190, 34, 0, 180, 220);
+        rectOn(botBuf, BW, 67, y, 186, 30, sel ? 35 : 30, sel ? 50 : 38, sel ? 80 : 60);
+        textOn(botBuf, BW, (BW - textW(opts[i], 2)) / 2, y + 7, opts[i], 2, sel ? 255 : 170, sel ? 255 : 180, sel ? 255 : 210);
+    }
+}
+
+// ---- Garde-robe (Menu Tenues) ----
 #define ROW_Y0 30
 #define ROW_H 23
 static void uiMenu(int sel) {
@@ -1206,7 +1314,6 @@ static void uiMenu(int sel) {
     textOn(B, BW, (BW - textW(hint, 1)) / 2, 226, hint, 1, 150, 165, 210);
 }
 
-// ---- ecran du haut pendant le menu : le heros tourne sur un podium ----
 static void renderWardrobe(float dt) {
     static float spin = 0;
     spin += dt * 0.9f;
@@ -1258,8 +1365,8 @@ int main(void) {
     gfxInitDefault();
     gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
     gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);   // l'ecran du bas n'est mis a jour que de temps en temps
-    osSetSpeedupEnable(true);                   // New 3DS : 804 MHz (sans effet sur l'ancienne)
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    osSetSpeedupEnable(true);
 
     buildSky();
     buildCity();
@@ -1272,24 +1379,59 @@ int main(void) {
 
     int menuOpen = 0, menuSel = 0, menuPrev = 0, tick = 0, frames = 0, fps = 0;
     u64 last = osGetTime(), fpsT = last;
+    
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown(), held = hidKeysHeld();
-        if (down & KEY_START) break;
 
         u64 now = osGetTime();
         float dt = (now - last) / 1000.0f;
         last = now;
         if (dt > 0.05f) dt = 0.05f;
         if (dt < 0.001f) dt = 0.001f;
+        animT += dt;
 
-        int force = 0, justOpened = 0;
-        if (!menuOpen && (down & KEY_SELECT)) {
-            menuOpen = 1; menuSel = menuPrev = curOutfit; justOpened = 1; force = 1;
-        }
+        int force = 0;
         fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 
-        if (menuOpen) {
+        if (gameState == STATE_TITLE) {
+            if (down & KEY_DUP || down & KEY_DLEFT) { titleSel = 0; force = 1; }
+            if (down & KEY_DDOWN || down & KEY_DRIGHT) { titleSel = 1; force = 1; }
+            if (down & KEY_A) {
+                if (titleSel == 0) {
+                    gameState = STATE_PLAYING;
+                    pos = v3(0, 0, 9.0f);
+                    vel = v3(0, 0, 0);
+                    uiBuildBg();
+                } else {
+                    break; // Quitter le jeu
+                }
+            }
+            renderTitleScreen();
+            if (force || (tick % 2) == 0) uiTitleScreen();
+        } 
+        else if (gameState == STATE_PAUSED) {
+            if (down & KEY_DUP || down & KEY_DLEFT) { pauseSel = 0; force = 1; }
+            if (down & KEY_DDOWN || down & KEY_DRIGHT) { pauseSel = 1; force = 1; }
+            if (down & KEY_A) {
+                if (pauseSel == 0) {
+                    gameState = STATE_PLAYING; // Reprendre
+                    uiBuildBg();
+                } else {
+                    gameState = STATE_TITLE; // Retourner à l'écran titre
+                    titleSel = 0;
+                }
+                force = 1;
+            }
+            if (down & KEY_START) {
+                gameState = STATE_PLAYING; // Reprendre avec START aussi
+                uiBuildBg();
+                force = 1;
+            }
+            render(dt);
+            if (force || (tick % 2) == 0) uiPauseMenu();
+        } 
+        else if (gameState == STATE_WARDROBE) {
             int done = 0;
             if (down & (KEY_DDOWN | KEY_DRIGHT)) { menuSel = (menuSel + 1) % NOUT; force = 1; }
             if (down & (KEY_DUP | KEY_DLEFT)) { menuSel = (menuSel + NOUT - 1) % NOUT; force = 1; }
@@ -1303,20 +1445,52 @@ int main(void) {
                 }
             }
             if (down & KEY_A) done = 1;
-            if (!justOpened && (down & KEY_SELECT)) done = 1;
             if (down & KEY_B) { menuSel = menuPrev; done = 1; }
             curOutfit = menuSel;
             ot = &OUTFITS[curOutfit];
             renderWardrobe(dt);
             if (force || (tick % 2) == 0) uiMenu(menuSel);
-            if (done) { menuOpen = 0; uiBuildBg(); uiMap(fps); force = 1; }
-        } else {
+            if (done) { gameState = STATE_PLAYING; uiBuildBg(); uiMap(fps); force = 1; }
+        } 
+        else { // STATE_PLAYING
+            if (down & KEY_START) {
+                gameState = STATE_PAUSED;
+                pauseSel = 0;
+                force = 1;
+            }
+            if (down & KEY_SELECT) {
+                gameState = STATE_WARDROBE;
+                menuSel = menuPrev = curOutfit;
+                force = 1;
+            }
+            
+            // Gestion de l'ouverture du smartphone avec la touche X
+            if (down & KEY_X) {
+                phoneOpen = !phoneOpen;
+                phoneApp = 0;
+                force = 1;
+            }
+            
+            // Interaction tactile avec le smartphone si ouvert
+            if (phoneOpen && (down & KEY_TOUCH)) {
+                touchPosition t;
+                hidTouchRead(&t);
+                // Si on clique sur l'icône photo du téléphone
+                if (phoneApp == 0 && t.px >= 215 && t.px <= 253 && t.py >= 85 && t.py <= 123) {
+                    phoneApp = 1;
+                    force = 1;
+                } else if (phoneApp == 1 && t.px >= 215 && t.px <= 270 && t.py >= 180 && t.py <= 200) {
+                    phoneApp = 0; // Retour aux apps
+                    force = 1;
+                }
+            }
+
             update(dt, down, held);
             render(dt);
             if (force || (tick % 3) == 0) uiMap(fps);
         }
 
-        if (force || (tick % (menuOpen ? 2 : 3)) == 0) {
+        if (force || (tick % (gameState == STATE_WARDROBE ? 2 : 3)) == 0) {
             u8 *bf = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
             memcpy(bf, botBuf, sizeof(botBuf));
         }
