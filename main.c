@@ -1,4 +1,4 @@
-// WebSwing 3DS v2 - ville 3D detaillee, personnage anime, rendu optimise
+// WebSwing 3DS v3 - ville 3D, lac, toiles en chaine, tenues, carte sur l'ecran du bas
 // Rendu 3D logiciel (aucun shader). Compile avec devkitARM + libctru.
 #include <3ds.h>
 #include <stdio.h>
@@ -26,6 +26,7 @@ typedef struct { float x, y, z; } V3;
 static u8 *fb;
 static float zbuf[W * H];
 static u8 skyCol[H * 3];
+static float animT = 0;
 
 static V3 v3(float x, float y, float z) { V3 r = {x, y, z}; return r; }
 static V3 add(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
@@ -255,6 +256,11 @@ static void line3d(V3 a, V3 b, u8 r, u8 g, u8 bl) {
 #define SP 50.0f
 #define LIM 185.0f
 #define SIDEW 0.15f
+#define LK_X0 84.0f     // lac : coin sud-est de la ville
+#define LK_X1 166.0f
+#define LK_Z0 -166.0f
+#define LK_Z1 -84.0f
+#define LK_FLOOR -1.6f
 typedef struct { float x0, z0, x1, z1, h; u8 r, g, b, roof, win; } Building;
 typedef struct { float x, z; u8 type, v; } Prop;       // type 0 arbre, 1 lampadaire
 typedef struct { float lane, t, spd; u8 axis, r, g, b; } Car;
@@ -269,6 +275,7 @@ static Car cars[NCAR];
 static FarB fars[NFAR];
 static u8 cellType[2 * GRID + 1][2 * GRID + 1];        // 0 immeuble, 1 parc, 2 place
 static int nbld = 0, nprops = 0;
+static int inLake(float x, float z) { return x > LK_X0 && x < LK_X1 && z > LK_Z0 && z < LK_Z1; }
 
 static u32 rng = 2463534242u;
 static u32 rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
@@ -297,9 +304,11 @@ static void buildCity(void) {
     for (int i = -GRID; i <= GRID; i++) {
         for (int j = -GRID; j <= GRID; j++) {
             float cx = i * SP, cz = j * SP;
+            int lake = (i >= 2 && j <= -2);
             int plaza = (i == 0 && j == 0);
-            int park = !plaza && (rnd() % 7 == 0);
-            cellType[i + GRID][j + GRID] = plaza ? 2 : (park ? 1 : 0);
+            int park = !plaza && !lake && (rnd() % 7 == 0);
+            cellType[i + GRID][j + GRID] = lake ? 3 : (plaza ? 2 : (park ? 1 : 0));
+            if (lake) continue;
             if (plaza) {
                 addBld(cx - 4.5f, cz - 4.5f, cx + 4.5f, cz + 4.5f, 1.1f, 170, 170, 178, 255, 0);
                 addBld(cx - 0.7f, cz - 0.7f, cx + 0.7f, cz + 0.7f, 3.6f, 200, 200, 208, 255, 0);
@@ -320,12 +329,16 @@ static void buildCity(void) {
             addProp(cx - 16.2f, cz - 16.2f, 1);
         }
     }
+    // ponton en bois qui avance dans le lac
+    addBld(LK_X0 - 8.0f, (LK_Z0 + LK_Z1) * 0.5f - 1.5f, LK_X0 + 28.0f, (LK_Z0 + LK_Z1) * 0.5f + 1.5f, 0.3f, 150, 110, 70, 255, 0);
     static const u8 cc[6][3] = {{200, 40, 40}, {40, 90, 200}, {230, 200, 50}, {235, 235, 235}, {40, 40, 45}, {50, 150, 90}};
     for (int k = 0; k < NCAR; k++) {
         Car *c = &cars[k];
-        int ri = (int)(rnd() % (2 * GRID + 2)) - GRID - 1;
-        float dir = (rnd() & 2) ? 1.0f : -1.0f;
         c->axis = (u8)(k & 1);
+        int ri;
+        do { ri = (int)(rnd() % (2 * GRID + 2)) - GRID - 1; }
+        while ((c->axis == 1 && ri == 2) || (c->axis == 0 && ri == -3));   // pas de voiture dans le lac
+        float dir = (rnd() & 2) ? 1.0f : -1.0f;
         c->lane = ri * SP + 25.0f + dir * 4.0f;
         c->spd = dir * (10.0f + (rnd() % 10));
         c->t = (float)(rnd() % 340) - 170.0f;
@@ -453,6 +466,34 @@ static void drawDashes(void) {
     }
 }
 
+static void drawLake(void) {
+    if (!visible(LK_X0 - 4, -1, LK_Z0 - 4, LK_X1 + 4, 1, LK_Z1 + 4, 340)) return;
+    // plage tout autour
+    flatQuad(LK_X0 - 3, LK_Z0 - 3, LK_X1 + 3, LK_Z0, 0.04f, 215, 195, 140);
+    flatQuad(LK_X0 - 3, LK_Z1, LK_X1 + 3, LK_Z1 + 3, 0.04f, 215, 195, 140);
+    flatQuad(LK_X0 - 3, LK_Z0, LK_X0, LK_Z1, 0.04f, 215, 195, 140);
+    flatQuad(LK_X1, LK_Z0, LK_X1 + 3, LK_Z1, 0.04f, 215, 195, 140);
+    // eau en 16 dalles (le brouillard se calcule par polygone)
+    float sx = (LK_X1 - LK_X0) / 4.0f, sz = (LK_Z1 - LK_Z0) / 4.0f;
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            float x0 = LK_X0 + i * sx, z0 = LK_Z0 + j * sz;
+            if (!visible(x0, 0, z0, x0 + sx, 0.2f, z0 + sz, 340)) continue;
+            int alt = (i + j) & 1;
+            flatQuad(x0, z0, x0 + sx, z0 + sz, 0.12f, alt ? 50 : 44, alt ? 122 : 114, alt ? 196 : 188);
+        }
+    // reflets qui bougent
+    float dx = camPos.x - (LK_X0 + LK_X1) * 0.5f, dz = camPos.z - (LK_Z0 + LK_Z1) * 0.5f;
+    if (dx * dx + dz * dz < 130.0f * 130.0f) {
+        for (int k = 0; k < 22; k++) {
+            u32 h = hash3((u32)k, 7u, 9u);
+            float x = LK_X0 + 3.0f + (h % 76), z = LK_Z0 + 3.0f + ((h >> 8) % 76);
+            float w = 1.5f + (float)((h >> 16) % 3), off = sinf(animT * 1.3f + k) * 0.8f;
+            flatQuad(x + off, z, x + off + w, z + 0.3f, 0.13f, 150, 198, 238);
+        }
+    }
+}
+
 static void drawWorld(void) {
     // route (tuiles de 50 pour que le brouillard reste correct)
     for (int i = -GRID - 2; i <= GRID + 2; i++)
@@ -467,11 +508,13 @@ static void drawWorld(void) {
             float cx = i * SP, cz = j * SP;
             if (!visible(cx - 17, 0, cz - 17, cx + 17, SIDEW, cz + 17, 330)) continue;
             int t = cellType[i + GRID][j + GRID];
+            if (t == 3) continue;
             if (t == 1) box(cx - 17, 0, cz - 17, cx + 17, SIDEW, cz + 17, 70, 140, 75);
             else if (t == 2) box(cx - 17, 0, cz - 17, cx + 17, SIDEW, cz + 17, 195, 185, 160);
             else box(cx - 17, 0, cz - 17, cx + 17, SIDEW, cz + 17, 150, 150, 150);
         }
     drawDashes();
+    drawLake();
     for (int i = 0; i < nbld; i++) drawBuilding(&bld[i], i);
     // eau de la fontaine
     flatQuad(-3.7f, -3.7f, 3.7f, 3.7f, 1.12f, 70, 140, 210);
@@ -485,8 +528,11 @@ static void drawWorld(void) {
 }
 // ---------- Joueur : physique ----------
 static V3 pos, vel, prevPos, anchor, handPos, camSmooth, bF, bR;
-static int onGround = 1, wasGround = 1, swinging = 0;
-static float ropeLen = 0, yaw = 0, bodyYaw = 0, walkPh = 0, landT = 0, animT = 0, impact = 0;
+static int onGround = 1, wasGround = 1, swinging = 0, inWater = 0;
+static float ropeLen = 0, yaw = 0, bodyYaw = 0, walkPh = 0, landT = 0, impact = 0;
+static float chainCD = 0, swingT = 0;     // toiles en chaine : pause entre deux toiles / duree du swing
+static V3 chainDir;
+static int swingChain = 0;
 static float camDist = 12.0f, camElev = 3.5f;
 
 static float wrapPi(float a) {
@@ -498,6 +544,7 @@ static float wrapPi(float a) {
 static float sidewalkH(float x, float z) {
     float gi = floorf(x / SP + 0.5f), gj = floorf(z / SP + 0.5f);
     if (gi < -GRID || gi > GRID || gj < -GRID || gj > GRID) return 0.0f;
+    if (cellType[(int)gi + GRID][(int)gj + GRID] == 3) return 0.0f;
     float fx = x - gi * SP, fz = z - gj * SP;
     return (fabsf(fx) < 17.0f && fabsf(fz) < 17.0f) ? SIDEW : 0.0f;
 }
@@ -553,7 +600,7 @@ static void collide(void) {
             }
         }
     }
-    float fl = sidewalkH(pos.x, pos.z);
+    float fl = inLake(pos.x, pos.z) ? LK_FLOOR : sidewalkH(pos.x, pos.z);
     if (pos.y <= fl) {
         pos.y = fl;
         if (vel.y < 0) { impact = vel.y; vel.y = 0; }
@@ -567,17 +614,59 @@ static void collide(void) {
     if (pos.z < -LIM) pos.z = -LIM;
 }
 
+// toile dans le ciel (mode chaine) : assez haute pour passer au-dessus des toits devant
+static float roofAhead(V3 hand, V3 d) {
+    float m = 0;
+    for (int i = 0; i < nbld; i++) {
+        const Building *b = &bld[i];
+        if (!b->win) continue;
+        float rx = (b->x0 + b->x1) * 0.5f - hand.x, rz = (b->z0 + b->z1) * 0.5f - hand.z;
+        float along = rx * d.x + rz * d.z, lat = fabsf(rx * d.z - rz * d.x);
+        if (along > 0 && along < 45.0f && lat < 22.0f && b->h > m) m = b->h;
+    }
+    return m;
+}
+
+static V3 aimDir(V3 dir, float mag, V3 fallback) {
+    float hv = sqrtf(vel.x * vel.x + vel.z * vel.z);
+    if (mag > 0.3f) return norm(dir);
+    if (hv > 3.0f) return norm(v3(vel.x, 0, vel.z));
+    return fallback;
+}
+
+// lance une toile : chain = 1 -> point dans le ciel (Y), chain = 0 -> bord de toit (R)
+static void fireWeb(V3 d, int chain) {
+    V3 hand = add(pos, v3(0, 1.7f, 0));
+    if (onGround) { vel.y = 9.0f; onGround = 0; }
+    else if (chain && pos.y < 4.0f && vel.y < 9.0f) vel.y = 9.0f;     // evite de racler le sol
+    if (chain) {
+        float dv = fmaxf(16.0f, fminf(50.0f, roofAhead(hand, d) - hand.y + 6.0f));
+        anchor = add(hand, add(mul(d, 10.0f), v3(0, dv, 0)));
+    } else {
+        anchor = pickAnchor(hand, d);
+    }
+    V3 df = sub(hand, anchor);
+    ropeLen = sqrtf(dot(df, df));
+    vel = add(vel, mul(d, chain ? 4.0f : 5.0f));
+    swinging = 1;
+    swingT = 0;
+    swingChain = chain;
+    chainDir = d;
+    chainCD = 0;
+}
+
 static void update(float dt, u32 down, u32 held) {
     // camera : croix + C-stick (New 3DS) + L pour recentrer
-    if (held & KEY_DRIGHT) yaw += 2.2f * dt;
-    if (held & KEY_DLEFT) yaw -= 2.2f * dt;
+    int camInput = 0;
+    if (held & KEY_DRIGHT) { yaw += 2.2f * dt; camInput = 1; }
+    if (held & KEY_DLEFT) { yaw -= 2.2f * dt; camInput = 1; }
     if (held & KEY_DUP) camElev += 5.0f * dt;
     if (held & KEY_DDOWN) camElev -= 5.0f * dt;
     if (camElev < 0.8f) camElev = 0.8f;
     if (camElev > 14.0f) camElev = 14.0f;
     circlePosition cs;
     hidCstickRead(&cs);
-    if (abs(cs.dx) > 20) yaw += cs.dx / 156.0f * 2.6f * dt;
+    if (abs(cs.dx) > 20) { yaw += cs.dx / 156.0f * 2.6f * dt; camInput = 1; }
     if (held & KEY_L) yaw += wrapPi(bodyYaw - yaw) * fminf(1.0f, 6.0f * dt);
 
     V3 fwd = v3(sinf(yaw), 0, cosf(yaw));
@@ -590,38 +679,56 @@ static void update(float dt, u32 down, u32 held) {
     float mag = sqrtf(dot(dir, dir));
     if (mag > 1) dir = mul(dir, 1.0f / mag);
 
-    int wasSwing = swinging, jumpOut = 0;
+    int chain = (held & KEY_Y) != 0;
+    int wasSwing = swinging, noBoost = 0;
+    inWater = inLake(pos.x, pos.z) && pos.y < 0.9f && !swinging && groundAt(pos.x, pos.z, pos.y) < 0.2f;
+
     if (down & KEY_A) {
         if (onGround) { vel.y = 15.0f; onGround = 0; }
-        else if (swinging) { swinging = 0; vel.y += 9.0f; jumpOut = 1; }
+        else if (swinging) { swinging = 0; vel.y += 9.0f; noBoost = 1; }
+        else if (inWater) { vel.y = 13.0f; }                  // saute hors de l'eau
+        chainCD = 0;
     }
-    if (down & KEY_R) {
-        V3 d;
-        float hv = sqrtf(vel.x * vel.x + vel.z * vel.z);
-        if (mag > 0.3f) d = norm(dir);
-        else if (hv > 3) d = norm(v3(vel.x, 0, vel.z));
-        else d = fwd;
-        if (onGround) { vel.y = 9.0f; onGround = 0; }
-        V3 hand = add(pos, v3(0, 1.7f, 0));
-        anchor = pickAnchor(hand, d);
-        V3 df = sub(hand, anchor);
-        ropeLen = sqrtf(dot(df, df));
-        vel = add(vel, mul(d, 5.0f));
-        swinging = 1;
-    }
-    if (!(held & KEY_R)) swinging = 0;
-    if (wasSwing && !swinging && !jumpOut && vel.y > 0) vel.y += 3.5f;   // petit elan en lachant
+    if (down & (KEY_R | KEY_Y)) fireWeb(aimDir(dir, mag, fwd), (down & KEY_Y) != 0);
 
-    if (onGround && !swinging) {
+    if (!(held & (KEY_R | KEY_Y))) { swinging = 0; chainCD = 0; }
+    if (swinging) swingT += dt;
+
+    // chaine : on lache au bout de l'elan vers l'avant, puis on retisse une toile
+    if (swinging && chain) {
+        V3 hand = add(pos, v3(0, 1.7f, 0));
+        float fd = (hand.x - anchor.x) * chainDir.x + (hand.z - anchor.z) * chainDir.z;
+        float vf = vel.x * chainDir.x + vel.z * chainDir.z;
+        if (swingT > 0.35f && (fd > 0.55f * ropeLen || (fd > 0.2f * ropeLen && vf < 4.0f) || swingT > 1.6f)) {
+            swinging = 0; noBoost = 1; chainCD = 0.09f; vel.y += 2.0f;
+        }
+    }
+    if (chainCD > 0) {
+        if (!chain) chainCD = 0;
+        else {
+            chainCD -= dt;
+            if (chainCD <= 0) fireWeb(aimDir(dir, mag, chainDir), 1);
+        }
+    }
+    if (swinging && chain && !camInput) yaw += wrapPi(bodyYaw - yaw) * fminf(1.0f, 1.2f * dt);
+    if (wasSwing && !swinging && !noBoost && vel.y > 0) vel.y += 3.5f;   // petit elan en lachant
+
+    if (inWater) {                                             // nage : ressort vers la surface
+        float a = 20.0f * dt;
+        vel.x += fmaxf(-a, fminf(a, dir.x * 7.0f - vel.x));
+        vel.z += fmaxf(-a, fminf(a, dir.z * 7.0f - vel.z));
+        vel.y += ((-1.0f - pos.y) * 34.0f - vel.y * 6.0f) * dt;
+    } else if (onGround && !swinging) {
         float a = (mag > 0.05f ? 70.0f : 50.0f) * dt;
         vel.x += fmaxf(-a, fminf(a, dir.x * 11.0f - vel.x));
         vel.z += fmaxf(-a, fminf(a, dir.z * 11.0f - vel.z));
+        vel.y -= 34.0f * dt;
     } else {
         float a = swinging ? 22.0f : 14.0f;
         vel.x += dir.x * a * dt;
         vel.z += dir.z * a * dt;
+        vel.y -= 34.0f * dt;
     }
-    vel.y -= 34.0f * dt;
     float hs = sqrtf(vel.x * vel.x + vel.z * vel.z);
     if (hs > 42) { vel.x *= 42 / hs; vel.z *= 42 / hs; }
 
@@ -658,6 +765,28 @@ static void update(float dt, u32 down, u32 held) {
     updateCars(dt);
 }
 
+// ---------- Tenues ----------
+typedef struct { const char *name; u8 suit[3], legs[3], acc[3], boot[3], head[3], eye[3]; } Outfit;
+#define NOUT 8
+static const Outfit OUTFITS[NOUT] = {
+    {"CLASSIQUE", {30, 130, 190}, {25, 40, 90},   {245, 205, 40},  {200, 45, 45},  {30, 35, 70},   {250, 250, 250}},
+    {"NUIT NEON", {30, 30, 38},   {20, 20, 26},   {0, 230, 255},   {255, 40, 170}, {18, 18, 24},   {0, 230, 255}},
+    {"FLAMME",    {200, 70, 30},  {60, 30, 25},   {255, 210, 60},  {40, 40, 45},   {50, 25, 20},   {255, 240, 200}},
+    {"FORET",     {40, 120, 70},  {30, 60, 45},   {230, 200, 90},  {110, 75, 45},  {25, 50, 40},   {255, 255, 230}},
+    {"GLACE",     {200, 225, 245},{110, 150, 200},{80, 170, 255},  {240, 240, 250},{90, 120, 170}, {20, 40, 90}},
+    {"VIOLET",    {110, 60, 170}, {50, 30, 90},   {255, 120, 200}, {30, 20, 50},   {40, 25, 70},   {255, 255, 255}},
+    {"SOLAIRE",   {240, 190, 40}, {160, 90, 30},  {255, 255, 255}, {120, 60, 30},  {120, 70, 30},  {255, 255, 255}},
+    {"CARBONE",   {70, 75, 85},   {35, 38, 45},   {230, 60, 60},   {20, 20, 22},   {30, 32, 38},   {255, 80, 80}},
+};
+static int curOutfit = 0;
+static const Outfit *ot = &OUTFITS[0];
+#define C_SUIT ot->suit[0], ot->suit[1], ot->suit[2]
+#define C_LEGS ot->legs[0], ot->legs[1], ot->legs[2]
+#define C_ACC  ot->acc[0], ot->acc[1], ot->acc[2]
+#define C_BOOT ot->boot[0], ot->boot[1], ot->boot[2]
+#define C_HEAD ot->head[0], ot->head[1], ot->head[2]
+#define C_EYE  ot->eye[0], ot->eye[1], ot->eye[2]
+
 // ---------- Joueur : squelette anime ----------
 // boite orientee : part de o, va dans la direction d (unitaire) sur len, demi-section w
 static void limb(V3 o, V3 d, float len, float w, u8 r, u8 g, u8 b) {
@@ -683,20 +812,20 @@ static V3 dirA(float a, float side) {
 static void drawLeg(V3 hip, float sgn, float a, float kb, float spl) {
     V3 o = add(hip, mul(bR, sgn * 0.19f));
     V3 d1 = dirA(a, sgn * spl);
-    limb(o, d1, 0.5f, 0.16f, 25, 40, 90);
+    limb(o, d1, 0.5f, 0.16f, C_LEGS);
     V3 k = add(o, mul(d1, 0.5f));
     V3 d2 = dirA(a - kb, sgn * spl * 0.5f);
-    limb(k, d2, 0.5f, 0.14f, 25, 40, 90);
+    limb(k, d2, 0.5f, 0.14f, C_LEGS);
     V3 ank = add(k, mul(d2, 0.5f));
-    limb(add(add(ank, mul(bF, -0.1f)), v3(0, -0.05f, 0)), bF, 0.4f, 0.1f, 200, 45, 45);
+    limb(add(add(ank, mul(bF, -0.1f)), v3(0, -0.05f, 0)), bF, 0.4f, 0.1f, C_BOOT);
 }
 
 static V3 drawArmDir(V3 sh, V3 d1, V3 d2) {
-    limb(sh, d1, 0.45f, 0.12f, 30, 130, 190);
+    limb(sh, d1, 0.45f, 0.12f, C_SUIT);
     V3 e = add(sh, mul(d1, 0.45f));
-    limb(e, d2, 0.42f, 0.10f, 30, 130, 190);
+    limb(e, d2, 0.42f, 0.10f, C_SUIT);
     V3 h = add(e, mul(d2, 0.42f));
-    limb(h, d2, 0.12f, 0.11f, 245, 205, 40);
+    limb(h, d2, 0.12f, 0.11f, C_ACC);
     return add(h, mul(d2, 0.12f));
 }
 
@@ -704,7 +833,7 @@ static void drawPlayer(void) {
     float s = sinf(bodyYaw), c = cosf(bodyYaw);
     bF = v3(s, 0, c); bR = v3(c, 0, -s);
     float hsp = sqrtf(vel.x * vel.x + vel.z * vel.z);
-    int mode = swinging ? 3 : (onGround ? 0 : (vel.y > 0.5f ? 1 : 2));
+    int mode = (swinging || chainCD > 0) ? 3 : (inWater ? 4 : (onGround ? 0 : (vel.y > 0.5f ? 1 : 2)));
     float amp = fminf(1.0f, hsp / 9.0f);
     float lean = 0.05f + amp * 0.28f;
     float aL = 0, aR = 0, kL = 0, kR = 0, sL = 0.04f, sR = 0.04f;     // jambes : angle, genou, ecart
@@ -730,6 +859,14 @@ static void drawPlayer(void) {
         aL = 0.25f + w; aR = -0.1f - w; kL = kR = 0.5f; sL = sR = 0.25f;
         uL = uR = 2.3f + w; eL = eR = 0.3f; pL = pR = 0.7f;
         lean = 0.12f; hipH = 1.1f;
+    } else if (mode == 4) {                // nage : corps a plat, crawl
+        float p = animT * (3.0f + hsp * 0.6f), k = animT * 9.0f;
+        aL = -1.45f + sinf(k) * 0.25f; aR = -1.45f - sinf(k) * 0.25f;
+        kL = 0.15f + 0.3f * fmaxf(0, sinf(k)); kR = 0.15f + 0.3f * fmaxf(0, -sinf(k));
+        sL = sR = 0.05f;
+        uL = 1.3f + sinf(p) * 1.2f; uR = 1.3f + sinf(p + PI) * 1.2f;
+        eL = eR = 0.3f; pL = pR = 0.15f;
+        lean = 1.38f; hipH = 1.4f;
     } else {                               // swing : jambes en arriere, bras droit sur la toile
         aL = -0.7f; kL = 1.0f; aR = 0.2f + sinf(animT * 6.0f) * 0.15f; kR = 0.9f;
         sL = sR = 0.1f;
@@ -742,16 +879,16 @@ static void drawPlayer(void) {
 
     drawLeg(HP, -1.0f, aL, kL, sL);
     drawLeg(HP, 1.0f, aR, kR, sR);
-    limb(HP, tD, 0.18f, 0.27f, 25, 40, 90);                                  // bassin
-    limb(add(HP, mul(tD, 0.15f)), tD, 0.12f, 0.285f, 245, 205, 40);          // ceinture
-    limb(add(HP, mul(tD, 0.18f)), tD, 0.77f, 0.26f, 30, 130, 190);           // torse
-    limb(add(add(add(HP, mul(tD, 0.78f)), mul(bR, -0.42f)), v3(0, 0, 0)), bR, 0.84f, 0.15f, 30, 130, 190);   // epaules
-    limb(add(add(HP, mul(tD, 0.45f)), mul(bF, 0.22f)), tD, 0.32f, 0.1f, 245, 205, 40);                       // embleme
+    limb(HP, tD, 0.18f, 0.27f, C_LEGS);                                  // bassin
+    limb(add(HP, mul(tD, 0.15f)), tD, 0.12f, 0.285f, C_ACC);          // ceinture
+    limb(add(HP, mul(tD, 0.18f)), tD, 0.77f, 0.26f, C_SUIT);           // torse
+    limb(add(add(add(HP, mul(tD, 0.78f)), mul(bR, -0.42f)), v3(0, 0, 0)), bR, 0.84f, 0.15f, C_SUIT);   // epaules
+    limb(add(add(HP, mul(tD, 0.45f)), mul(bF, 0.22f)), tD, 0.32f, 0.1f, C_ACC);                       // embleme
     V3 hd = add(HP, mul(tD, 0.95f));
-    limb(hd, tD, 0.55f, 0.25f, 30, 35, 70);                                  // tete
+    limb(hd, tD, 0.55f, 0.25f, C_HEAD);                                  // tete
     V3 eye = add(add(hd, mul(tD, 0.3f)), mul(bF, 0.22f));
-    limb(add(eye, mul(bR, -0.11f)), tD, 0.13f, 0.06f, 250, 250, 250);       // yeux
-    limb(add(eye, mul(bR, 0.11f)), tD, 0.13f, 0.06f, 250, 250, 250);
+    limb(add(eye, mul(bR, -0.11f)), tD, 0.13f, 0.06f, C_EYE);       // yeux
+    limb(add(eye, mul(bR, 0.11f)), tD, 0.13f, 0.06f, C_EYE);
 
     V3 shL = add(add(HP, mul(tD, 0.82f)), mul(bR, -0.46f));
     V3 shR = add(add(HP, mul(tD, 0.82f)), mul(bR, 0.46f));
@@ -761,6 +898,20 @@ static void drawPlayer(void) {
         handPos = drawArmDir(shR, dA, dA);
     } else {
         drawArmDir(shR, dirA(uR, pR), dirA(uR + eR, pR * 0.6f));
+    }
+}
+
+// ronds dans l'eau autour du nageur
+static void drawRipples(void) {
+    for (int k = 0; k < 2; k++) {
+        float ph = fmodf(animT * 0.9f + k * 0.5f, 1.0f);
+        float r = 0.8f + ph * 2.6f, t = 0.14f, a = 1.0f - ph;
+        u8 cr = (u8)(60 + 150 * a), cg = (u8)(130 + 100 * a), cb = (u8)(200 + 50 * a);
+        float x = pos.x, z = pos.z, y = 0.14f;
+        flatQuad(x - r, z - r, x + r, z - r + t, y, cr, cg, cb);
+        flatQuad(x - r, z + r - t, x + r, z + r, y, cr, cg, cb);
+        flatQuad(x - r, z - r + t, x - r + t, z + r - t, y, cr, cg, cb);
+        flatQuad(x + r - t, z - r + t, x + r, z + r - t, y, cr, cg, cb);
     }
 }
 
@@ -809,17 +960,306 @@ static void render(float dt) {
     drawWorld();
     drawShadow();
     drawPlayer();
+    if (inWater) drawRipples();
     if (swinging) {
         line3d(handPos, anchor, 255, 255, 255);
         box(anchor.x - 0.4f, anchor.y - 0.4f, anchor.z - 0.4f, anchor.x + 0.4f, anchor.y + 0.4f, anchor.z + 0.4f, 255, 255, 255);
     }
 }
 
+// ---------- Ecran du bas : police, carte, menu ----------
+#define BW 320
+#define BH 240
+static u8 botBuf[BW * BH * 3];   // image composee en RAM puis copiee d'un coup sur l'ecran
+static u8 uiBg[BW * BH * 3];     // fond statique (carte + cadres), refait quand on change de tenue
+
+// police 5x7 : 7 lignes de 5 bits (bit de poids fort = pixel de gauche)
+static const u8 FONT[43][7] = {
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E},
+    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E},
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}, {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, {0x11,0x19,0x15,0x13,0x11,0x11,0x11}, {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E},
+    {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, {0x11,0x11,0x11,0x11,0x11,0x11,0x0E},
+    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11},
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F},
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E}, {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F},
+    {0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E}, {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08}, {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E},
+    {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},
+    {0x00,0x04,0x04,0x00,0x04,0x04,0x00}, {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x00,0x04,0x04},
+    {0x01,0x02,0x02,0x04,0x08,0x08,0x10}, {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, {0x08,0x04,0x02,0x01,0x02,0x04,0x08},
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04}};
+
+static const u8 *glyph(char ch) {
+    int i = -1;
+    if (ch >= 'A' && ch <= 'Z') i = ch - 'A';
+    else if (ch >= '0' && ch <= '9') i = 26 + ch - '0';
+    else if (ch == ':') i = 36;
+    else if (ch == '-') i = 37;
+    else if (ch == '.') i = 38;
+    else if (ch == '/') i = 39;
+    else if (ch == '<') i = 40;
+    else if (ch == '>') i = 41;
+    else if (ch == '!') i = 42;
+    return i < 0 ? NULL : FONT[i];
+}
+
+// dessin generique sur un tampon colonne par colonne (haut : w = 400, bas : w = 320, hauteur 240)
+static void pxOn(u8 *buf, int w, int x, int y, u8 r, u8 g, u8 b) {
+    if (x < 0 || y < 0 || x >= w || y >= H) return;
+    u8 *p = buf + (x * H + (H - 1 - y)) * 3;
+    p[0] = b; p[1] = g; p[2] = r;
+}
+static void rectOn(u8 *buf, int w, int x, int y, int rw, int rh, u8 r, u8 g, u8 b) {
+    int x1 = x + rw, y1 = y + rh;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > H) y1 = H;
+    for (int i = x; i < x1; i++)
+        for (int j = y; j < y1; j++) {
+            u8 *p = buf + (i * H + (H - 1 - j)) * 3;
+            p[0] = b; p[1] = g; p[2] = r;
+        }
+}
+static int textW(const char *s, int sc) { return (int)strlen(s) * 6 * sc - sc; }
+static void textOn(u8 *buf, int w, int x, int y, const char *s, int sc, u8 r, u8 g, u8 b) {
+    for (; *s; s++, x += 6 * sc) {
+        char ch = *s;
+        if (ch >= 'a' && ch <= 'z') ch -= 32;
+        const u8 *gl = glyph(ch);
+        if (!gl) continue;
+        for (int row = 0; row < 7; row++)
+            for (int col = 0; col < 5; col++)
+                if (gl[row] & (0x10 >> col)) {
+                    if (sc == 1) pxOn(buf, w, x + col, y + row, r, g, b);
+                    else rectOn(buf, w, x + col * sc, y + row * sc, sc, sc, r, g, b);
+                }
+    }
+}
+static void lineOn(u8 *buf, int w, int x0, int y0, int x1, int y1, u8 r, u8 g, u8 b) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (int i = 0; i < 600; i++) {
+        pxOn(buf, w, x0, y0, r, g, b);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+static void triOn(u8 *buf, int w, float ax, float ay, float bx, float by, float cx, float cy, u8 r, u8 g, u8 b) {
+    int x0 = (int)floorf(fminf(ax, fminf(bx, cx))), x1 = (int)ceilf(fmaxf(ax, fmaxf(bx, cx)));
+    int y0 = (int)floorf(fminf(ay, fminf(by, cy))), y1 = (int)ceilf(fmaxf(ay, fmaxf(by, cy)));
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            float px = x + 0.5f, py = y + 0.5f;
+            float e0 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+            float e1 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+            float e2 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+            if ((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0)) pxOn(buf, w, x, y, r, g, b);
+        }
+}
+
+// ---- carte ----
+#define MAPX 10
+#define MAPY 24
+#define MAPS 208
+#define MSC (MAPS / 380.0f)
+static float w2mx(float x) { return MAPX + (x + 190.0f) * MSC; }
+static float w2my(float z) { return MAPY + (190.0f - z) * MSC; }
+
+static void uiBuildBg(void) {
+    u8 *B = uiBg;
+    const u8 *ac = ot->acc;
+    for (int y = 0; y < BH; y++) rectOn(B, BW, 0, y, BW, 1, (u8)(10 + y / 18), (u8)(14 + y / 14), (u8)(28 + y / 9));
+    // en-tete
+    rectOn(B, BW, 0, 0, BW, 18, 8, 10, 22);
+    rectOn(B, BW, 0, 18, BW, 2, ac[0], ac[1], ac[2]);
+    textOn(B, BW, 10, 2, "NEO CITY", 2, 255, 255, 255);
+    // cadre de la carte
+    rectOn(B, BW, MAPX - 3, MAPY - 3, MAPS + 6, MAPS + 6, ac[0], ac[1], ac[2]);
+    rectOn(B, BW, MAPX - 1, MAPY - 1, MAPS + 2, MAPS + 2, 8, 10, 22);
+    rectOn(B, BW, MAPX, MAPY, MAPS, MAPS, 46, 50, 62);
+    // axes des routes
+    for (int r = -4; r <= 3; r++) {
+        float c = r * SP + 25.0f;
+        rectOn(B, BW, (int)w2mx(c), MAPY, 1, MAPS, 70, 76, 92);
+        rectOn(B, BW, MAPX, (int)w2my(c), MAPS, 1, 70, 76, 92);
+    }
+    // blocs : trottoirs, parcs, place
+    int bw = (int)(34.0f * MSC + 0.5f);
+    for (int i = -GRID; i <= GRID; i++)
+        for (int j = -GRID; j <= GRID; j++) {
+            int t = cellType[i + GRID][j + GRID];
+            if (t == 3) continue;
+            int x0 = (int)w2mx(i * SP - 17.0f), y0 = (int)w2my(j * SP + 17.0f);
+            if (t == 1) rectOn(B, BW, x0, y0, bw, bw, 62, 120, 72);
+            else if (t == 2) rectOn(B, BW, x0, y0, bw, bw, 196, 186, 160);
+            else rectOn(B, BW, x0, y0, bw, bw, 118, 122, 134);
+        }
+    // lac
+    int lx0 = (int)w2mx(LK_X0 - 3.0f), ly0 = (int)w2my(LK_Z1 + 3.0f);
+    rectOn(B, BW, lx0, ly0, (int)((LK_X1 - LK_X0 + 6.0f) * MSC), (int)((LK_Z1 - LK_Z0 + 6.0f) * MSC), 215, 195, 140);
+    int wx0 = (int)w2mx(LK_X0), wy0 = (int)w2my(LK_Z1), ww = (int)((LK_X1 - LK_X0) * MSC), wh = (int)((LK_Z1 - LK_Z0) * MSC);
+    rectOn(B, BW, wx0, wy0, ww, wh, 45, 115, 190);
+    for (int k = 0; k < 7; k++)
+        rectOn(B, BW, wx0 + 4 + (k * 13) % (ww - 14), wy0 + 5 + k * 6, 9, 1, 120, 175, 225);
+    // immeubles, fontaine, ponton
+    for (int i = 0; i < nbld; i++) {
+        const Building *b = &bld[i];
+        int x0 = (int)w2mx(b->x0), y0 = (int)w2my(b->z1);
+        int rw = (int)((b->x1 - b->x0) * MSC + 0.5f), rh = (int)((b->z1 - b->z0) * MSC + 0.5f);
+        if (b->win) rectOn(B, BW, x0, y0, rw, rh, (u8)(b->r * 0.6f + 70), (u8)(b->g * 0.6f + 70), (u8)(b->b * 0.6f + 70));
+        else if (b->h < 0.5f) rectOn(B, BW, x0, y0, rw, rh, 150, 110, 70);
+        else if (b->h < 2.0f) rectOn(B, BW, x0, y0, rw, rh, 90, 160, 220);
+    }
+    textOn(B, BW, (int)w2mx((LK_X0 + LK_X1) * 0.5f) - 8, (int)w2my((LK_Z0 + LK_Z1) * 0.5f) - 3, "LAC", 1, 255, 255, 255);
+    rectOn(B, BW, MAPX + 2, MAPY + 2, 11, 11, 8, 10, 22);
+    textOn(B, BW, MAPX + 5, MAPY + 4, "N", 1, 255, 255, 255);
+    // cartes d'infos
+    static const char *lab[4] = {"ALTITUDE", "VITESSE", "ETAT", "TENUE"};
+    for (int i = 0; i < 4; i++) {
+        int y = 24 + i * 54;
+        rectOn(B, BW, 228, y, 86, 46, 60, 70, 110);
+        rectOn(B, BW, 229, y + 1, 84, 44, 20, 26, 48);
+        rectOn(B, BW, 229, y + 1, 3, 44, ac[0], ac[1], ac[2]);
+        textOn(B, BW, 237, y + 5, lab[i], 1, 150, 165, 210);
+    }
+}
+
+static void uiMap(int fps) {
+    memcpy(botBuf, uiBg, sizeof(botBuf));
+    u8 *B = botBuf;
+    const u8 *ac = ot->acc;
+    float hsp = sqrtf(vel.x * vel.x + vel.z * vel.z);
+    for (int k = 0; k < NCAR; k++) {                              // voitures
+        const Car *c = &cars[k];
+        float x = c->axis == 0 ? c->t : c->lane, z = c->axis == 0 ? c->lane : c->t;
+        rectOn(B, BW, (int)w2mx(x) - 1, (int)w2my(z) - 1, 2, 2, c->r, c->g, c->b);
+    }
+    int px = (int)w2mx(pos.x), py = (int)w2my(pos.z);
+    if (swinging) {                                               // toile
+        int ax = (int)w2mx(anchor.x), ay = (int)w2my(anchor.z);
+        lineOn(B, BW, px, py, ax, ay, 200, 220, 255);
+        rectOn(B, BW, ax - 1, ay - 1, 3, 3, 255, 255, 255);
+    }
+    for (int s = -1; s <= 1; s += 2) {                            // cone de la camera
+        float a = yaw + s * 0.6f;
+        lineOn(B, BW, px, py, px + (int)(sinf(a) * 24.0f), py - (int)(cosf(a) * 24.0f), 120, 150, 205);
+    }
+    float rr = 7.0f + sinf(animT * 4.0f) * 1.5f;                  // anneau qui pulse
+    for (int k = 0; k < 24; k++) {
+        float a = k * (2.0f * PI / 24.0f);
+        pxOn(B, BW, px + (int)(cosf(a) * rr), py + (int)(sinf(a) * rr), ac[0], ac[1], ac[2]);
+    }
+    float dx = sinf(bodyYaw), dy = -cosf(bodyYaw), qx = -dy, qy = dx;   // fleche du joueur
+    triOn(B, BW, px + dx * 8, py + dy * 8, px - dx * 5 + qx * 5, py - dy * 5 + qy * 5, px - dx * 5 - qx * 5, py - dy * 5 - qy * 5, ac[0], ac[1], ac[2]);
+    triOn(B, BW, px + dx * 6, py + dy * 6, px - dx * 3.5f + qx * 3.5f, py - dy * 3.5f + qy * 3.5f, px - dx * 3.5f - qx * 3.5f, py - dy * 3.5f - qy * 3.5f, 255, 255, 255);
+
+    char s[24];
+    snprintf(s, sizeof s, "FPS %d", fps);
+    textOn(B, BW, BW - 8 - textW(s, 1), 6, s, 1, 150, 165, 210);
+    int alt = (int)(pos.y + 0.5f);
+    if (alt < 0) alt = 0;
+    snprintf(s, sizeof s, "%d", alt);
+    textOn(B, BW, 237, 24 + 17, s, 2, 255, 255, 255);
+    textOn(B, BW, 237, 24 + 34, "M", 1, 150, 165, 210);
+    snprintf(s, sizeof s, "%d", (int)(hsp * 3.6f));
+    textOn(B, BW, 237, 78 + 17, s, 2, 255, 255, 255);
+    textOn(B, BW, 237, 78 + 34, "KM/H", 1, 150, 165, 210);
+    const char *st = (swinging || chainCD > 0) ? (swingChain ? "CHAINE" : "TOILE") : inWater ? "NAGE" : onGround ? "SOL" : "AIR";
+    int active = swinging || chainCD > 0 || inWater;
+    textOn(B, BW, 237, 132 + 17, st, 2, active ? ac[0] : 255, active ? ac[1] : 255, active ? ac[2] : 255);
+    textOn(B, BW, 237, 186 + 17, ot->name, 1, 255, 255, 255);
+    const u8 *sw[5] = {ot->suit, ot->legs, ot->acc, ot->boot, ot->head};
+    for (int k = 0; k < 5; k++) rectOn(B, BW, 237 + k * 14, 186 + 30, 12, 9, sw[k][0], sw[k][1], sw[k][2]);
+}
+
+// ---- menu des tenues ----
+#define ROW_Y0 30
+#define ROW_H 23
+static void uiMenu(int sel) {
+    u8 *B = botBuf;
+    const u8 *ac = OUTFITS[sel].acc;
+    for (int y = 0; y < BH; y++) rectOn(B, BW, 0, y, BW, 1, (u8)(10 + y / 18), (u8)(14 + y / 14), (u8)(28 + y / 9));
+    rectOn(B, BW, 0, 0, BW, 24, 8, 10, 22);
+    rectOn(B, BW, 0, 24, BW, 2, ac[0], ac[1], ac[2]);
+    textOn(B, BW, 14, 5, "GARDE-ROBE", 2, 255, 255, 255);
+    char s[16];
+    snprintf(s, sizeof s, "%d/%d", sel + 1, NOUT);
+    textOn(B, BW, BW - 14 - textW(s, 2), 5, s, 2, ac[0], ac[1], ac[2]);
+    for (int i = 0; i < NOUT; i++) {
+        const Outfit *o = &OUTFITS[i];
+        int y = ROW_Y0 + i * ROW_H, on = (i == sel);
+        if (on) rectOn(B, BW, 14, y, 292, 21, o->acc[0], o->acc[1], o->acc[2]);
+        rectOn(B, BW, 14 + (on ? 2 : 0), y + (on ? 2 : 0), 292 - (on ? 4 : 0), 21 - (on ? 4 : 0), on ? 36 : 18, on ? 44 : 22, on ? 78 : 42);
+        const u8 *sw[5] = {o->suit, o->legs, o->acc, o->boot, o->head};
+        for (int k = 0; k < 5; k++) rectOn(B, BW, 22 + k * 13, y + 5, 11, 11, sw[k][0], sw[k][1], sw[k][2]);
+        textOn(B, BW, 95, y + 4, o->name, 2, on ? 255 : 170, on ? 255 : 180, on ? 255 : 210);
+        if (on) textOn(B, BW, 14 + 292 - 24, y + 4, ">", 2, o->acc[0], o->acc[1], o->acc[2]);
+    }
+    const char *hint = "HAUT BAS: CHOIX   A: OK   B: ANNULER";
+    textOn(B, BW, (BW - textW(hint, 1)) / 2, 226, hint, 1, 150, 165, 210);
+}
+
+// ---- ecran du haut pendant le menu : le heros tourne sur un podium ----
+static void renderWardrobe(float dt) {
+    static float spin = 0;
+    spin += dt * 0.9f;
+    const u8 *ac = ot->acc;
+    u8 col[H * 3];
+    for (int y = 0; y < H; y++) {
+        float t = y / (float)H;
+        u8 *p = col + (H - 1 - y) * 3;
+        p[0] = (u8)(30 + ac[2] * 0.25f * t);
+        p[1] = (u8)(20 + ac[1] * 0.25f * t);
+        p[2] = (u8)(16 + ac[0] * 0.25f * t);
+    }
+    for (int x = 0; x < W; x++) memcpy(fb + x * H * 3, col, H * 3);
+    memset(zbuf, 0, sizeof(zbuf));
+
+    V3 sPos = pos, sVel = vel;
+    int sSw = swinging, sOn = onGround, sWa = inWater;
+    float sCD = chainCD, sBy = bodyYaw, sLand = landT, sWalk = walkPh;
+    pos = v3(0, 0.12f, 0); vel = v3(0, 0, 0);
+    swinging = 0; onGround = 1; inWater = 0; chainCD = 0; landT = 0; walkPh = 0;
+    bodyYaw = spin;
+
+    camPos = v3(0, 1.9f, -5.8f);
+    camF = norm(sub(v3(0, 1.5f, 0), camPos));
+    camR = norm(cross(v3(0, 1, 0), camF));
+    camU = cross(camF, camR);
+
+    flatQuad(-14, -9, 14, 4, -0.35f, 28, 32, 54);
+    box(-12, -0.35f, 4.0f, 12, 12, 4.5f, 22, 26, 46);
+    u8 sr = (u8)(ac[0] * 0.8f), sg = (u8)(ac[1] * 0.8f), sb = (u8)(ac[2] * 0.8f);
+    box(-3.4f, -0.35f, 3.9f, -2.9f, 12, 4.0f, sr, sg, sb);
+    box(2.9f, -0.35f, 3.9f, 3.4f, 12, 4.0f, sr, sg, sb);
+    box(-1.5f, -0.35f, -1.5f, 1.5f, 0, 1.5f, 60, 65, 90);
+    box(-1.3f, 0, -1.3f, 1.3f, 0.12f, 1.3f, ac[0], ac[1], ac[2]);
+    drawPlayer();
+
+    pos = sPos; vel = sVel; swinging = sSw; onGround = sOn; inWater = sWa;
+    chainCD = sCD; bodyYaw = sBy; landT = sLand; walkPh = sWalk;
+
+    char s[32];
+    int nw = textW(ot->name, 3);
+    textOn(fb, W, (W - nw) / 2 + 2, 14, ot->name, 3, 0, 0, 0);
+    textOn(fb, W, (W - nw) / 2, 12, ot->name, 3, 255, 255, 255);
+    snprintf(s, sizeof s, "< %d/%d >", curOutfit + 1, NOUT);
+    textOn(fb, W, (W - textW(s, 2)) / 2, 44, s, 2, ac[0], ac[1], ac[2]);
+}
+
 int main(void) {
     gfxInitDefault();
     gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    consoleInit(GFX_BOTTOM, NULL);
-    osSetSpeedupEnable(true);               // New 3DS : 804 MHz (sans effet sur l'ancienne)
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);   // l'ecran du bas n'est mis a jour que de temps en temps
+    osSetSpeedupEnable(true);                   // New 3DS : 804 MHz (sans effet sur l'ancienne)
 
     buildSky();
     buildCity();
@@ -827,20 +1267,11 @@ int main(void) {
     vel = v3(0, 0, 0);
     prevPos = pos;
     camSmooth = add(pos, v3(0, 1.7f, 0));
+    chainDir = v3(0, 0, 1);
+    uiBuildBg();
 
-    printf("\x1b[1;1H  === WEB SWING v2 ===\n\n");
-    printf("  Pad : se deplacer\n");
-    printf("  A : sauter\n");
-    printf("  R (maintenir) : toile / swing\n");
-    printf("  A pendant le swing : saut\n");
-    printf("  Croix G/D : tourner camera\n");
-    printf("  Croix H/B : hauteur camera\n");
-    printf("  L : camera derriere soi\n");
-    printf("  C-stick : camera (New 3DS)\n");
-    printf("  START : quitter\n");
-
+    int menuOpen = 0, menuSel = 0, menuPrev = 0, tick = 0, frames = 0, fps = 0;
     u64 last = osGetTime(), fpsT = last;
-    int frames = 0;
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown(), held = hidKeysHeld();
@@ -852,16 +1283,47 @@ int main(void) {
         if (dt > 0.05f) dt = 0.05f;
         if (dt < 0.001f) dt = 0.001f;
 
-        update(dt, down, held);
+        int force = 0, justOpened = 0;
+        if (!menuOpen && (down & KEY_SELECT)) {
+            menuOpen = 1; menuSel = menuPrev = curOutfit; justOpened = 1; force = 1;
+        }
         fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-        render(dt);
+
+        if (menuOpen) {
+            int done = 0;
+            if (down & (KEY_DDOWN | KEY_DRIGHT)) { menuSel = (menuSel + 1) % NOUT; force = 1; }
+            if (down & (KEY_DUP | KEY_DLEFT)) { menuSel = (menuSel + NOUT - 1) % NOUT; force = 1; }
+            if (down & KEY_TOUCH) {
+                touchPosition t;
+                hidTouchRead(&t);
+                int row = ((int)t.py - ROW_Y0) / ROW_H;
+                if (t.px >= 14 && t.px < 306 && (int)t.py >= ROW_Y0 && row >= 0 && row < NOUT) {
+                    if (row == menuSel) done = 1;
+                    else { menuSel = row; force = 1; }
+                }
+            }
+            if (down & KEY_A) done = 1;
+            if (!justOpened && (down & KEY_SELECT)) done = 1;
+            if (down & KEY_B) { menuSel = menuPrev; done = 1; }
+            curOutfit = menuSel;
+            ot = &OUTFITS[curOutfit];
+            renderWardrobe(dt);
+            if (force || (tick % 2) == 0) uiMenu(menuSel);
+            if (done) { menuOpen = 0; uiBuildBg(); uiMap(fps); force = 1; }
+        } else {
+            update(dt, down, held);
+            render(dt);
+            if (force || (tick % 3) == 0) uiMap(fps);
+        }
+
+        if (force || (tick % (menuOpen ? 2 : 3)) == 0) {
+            u8 *bf = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+            memcpy(bf, botBuf, sizeof(botBuf));
+        }
+        tick++;
 
         frames++;
-        if (now - fpsT >= 1000) {
-            printf("\x1b[13;1H  FPS: %2d   Hauteur: %5.1f   Vitesse: %5.1f   \n", frames, pos.y,
-                   sqrtf(vel.x * vel.x + vel.z * vel.z));
-            frames = 0; fpsT = now;
-        }
+        if (now - fpsT >= 1000) { fps = frames; frames = 0; fpsT = now; }
         gfxFlushBuffers();
         gfxSwapBuffers();
         gspWaitForVBlank();
