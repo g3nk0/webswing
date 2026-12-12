@@ -610,7 +610,7 @@ int main(void) {
     if (tex_ok) {
         memset(lin, 0, TEX_W * TEX_H * 4);
         C3D_TexSetFilter(&topTex, GPU_LINEAR, GPU_NEAREST);
-        topSub = (Tex3DS_SubTexture){ 400, 240, 0.0f, 1.0f, 400.0f / TEX_W, 1.0f - 240.0f / TEX_H };
+        topSub = (Tex3DS_SubTexture){ 400, 240, 0.0f, 1.0f - 240.0f / TEX_H, 400.0f / TEX_W, 1.0f }; 
         topIm.tex = &topTex; topIm.subtex = &topSub;
     }
     s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -679,7 +679,7 @@ int main(void) {
             GSPGPU_FlushDataCache(lin, TEX_W * TEX_H * 4);
             C3D_SyncDisplayTransfer((u32*)lin, GX_BUFFER_DIM(TEX_W, TEX_H), (u32*)topTex.data, GX_BUFFER_DIM(TEX_W, TEX_H), TEX_FLAGS);
             topSub.width = img_w; topSub.height = img_h;
-            topSub.right = (float)img_w / TEX_W; topSub.bottom = 1.0f - (float)img_h / TEX_H;
+            topSub.right = (float)img_w / TEX_W; topSub.top = 1.0f - (float)img_h / TEX_H; topSub.bottom = 1.0f;
             tex_kind = img_kind; memcpy(tex_id, img_id, 16);
             img_ready = false;
         }
