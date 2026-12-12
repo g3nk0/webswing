@@ -1,9 +1,10 @@
 # Makefile sans tabulations (compatible copier-coller mobile)
-.RECIPEPREFIX := >
 ifeq ($(strip $(DEVKITARM)),)
 $(error DEVKITARM non defini)
 endif
 include $(DEVKITARM)/3ds_rules
+.RECIPEPREFIX := >
+.DEFAULT_GOAL := all
 CTRULIB ?= $(DEVKITPRO)/libctru
 PORTLIBS ?= $(DEVKITPRO)/portlibs/3ds
 TARGET := cleantube
