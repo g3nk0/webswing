@@ -6,9 +6,14 @@ jobs:
     container: devkitpro/devkitarm
     steps:
       - uses: actions/checkout@v4
-      - run: dkp-pacman -Syu --noconfirm 3ds-dev 3ds-libjpeg-turbo
+      - name: Decodeur JPEG (stb)
+        run: curl -fL -o stb_image.h https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
+      - name: Libjpeg-turbo (optionnel)
+        run: |
+          for i in 1 2 3; do dkp-pacman -Sy --noconfirm 3ds-libjpeg-turbo && break; sleep 10; done || true
       - run: make
       - uses: actions/upload-artifact@v4
         with:
           name: cleantube
           path: cleantube.3dsx
+          
