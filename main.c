@@ -6,7 +6,17 @@
 #include <string.h>
 #include <ctype.h>
 #include <setjmp.h>
+#if __has_include(<jpeglib.h>)
+#define USE_LIBJPEG 1
 #include <jpeglib.h>
+#else
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#include "stb_image.h"
+#endif
 
 #define TEX_W 512
 #define TEX_H 256
@@ -137,6 +147,7 @@ static bool read_exact(httpcContext* c, u8* dst, u32 n) {
 }
 
 // ---------- JPEG ----------
+#ifdef USE_LIBJPEG
 struct jerr { struct jpeg_error_mgr pub; jmp_buf jb; };
 static void jerr_exit(j_common_ptr c) { longjmp(((struct jerr*)c->err)->jb, 1); }
 static bool jpeg_to_abgr(const u8* d, unsigned long len, u8* dst, int stride, int* ow, int* oh) {
@@ -157,6 +168,22 @@ static bool jpeg_to_abgr(const u8* d, unsigned long len, u8* dst, int stride, in
     jpeg_finish_decompress(&ci); jpeg_destroy_decompress(&ci);
     return true;
 }
+#else
+static bool jpeg_to_abgr(const u8* d, unsigned long len, u8* dst, int stride, int* ow, int* oh) {
+    int w, h, n;
+    u8* px = stbi_load_from_memory(d, (int)len, &w, &h, &n, 4);
+    if (!px) return false;
+    if (w > TEX_W || h > TEX_H) { stbi_image_free(px); return false; }
+    for (int y = 0; y < h; y++) {
+        const u32* s = (const u32*)(px + (size_t)y * w * 4);
+        u32* o = (u32*)(dst + (size_t)y * stride);
+        for (int x = 0; x < w; x++) o[x] = __builtin_bswap32(s[x]); // RGBA -> ABGR
+    }
+    stbi_image_free(px);
+    *ow = w; *oh = h;
+    return true;
+}
+#endif
 
 // ---------- Threads: miniatures ----------
 static void thumb_thread(void* a) {
